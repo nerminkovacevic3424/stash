@@ -24,7 +24,7 @@ From a short path (the Windows path limit applies to builds):
 
 `web/sqlite3.wasm` and `web/sqflite_sw.js` are created once by `dart run sqflite_common_ffi_web:setup`.
 
-Commit and push; Render redeploys the server with the new web app.
+On Railway this happens automatically: the root `Dockerfile` builds the web app on every deploy, so pushing to `main` is enough. The manual copy into `backend/public/` is only needed for Render or `backend/Dockerfile`.
 
 ## Desktop layout
 
