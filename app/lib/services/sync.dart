@@ -24,6 +24,7 @@ const _postCols = [
   'folder_id',
   'created_at',
   'updated_at',
+  'media',
 ];
 
 /// Keeps the library in step across the phone, the web app and any other
@@ -137,6 +138,11 @@ class SyncService {
 
     final deleted = remote['deleted'] == true;
     final row = <String, Object?>{for (final c in cols) c: remote[c], 'deleted': deleted ? 1 : 0, 'dirty': 0};
+    if (table == 'posts' && remote['media'] == null && local.isNotEmpty) {
+      // Sent by an app that does not know photo lists yet: keep ours.
+      final mine = await db.query('posts', columns: ['media'], where: 'id = ?', whereArgs: [id]);
+      row['media'] = mine.isEmpty ? null : mine.first['media'];
+    }
     if (table == 'posts') {
       row['meta_status'] = (remote['caption'] ?? remote['thumbnail_url']) != null ? 1 : 0;
       row['ai_status'] = remote['ai_description'] != null ? 1 : 0;

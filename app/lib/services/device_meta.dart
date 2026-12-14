@@ -61,6 +61,7 @@ class DeviceMeta {
           meta = meta.or(await _try(() async => parseGenericPage(await _get(link.url, follow: true))));
         }
       case Platform2.facebook:
+      case Platform2.pinterest:
       case Platform2.other:
         meta = meta.or(await _try(() async => parseGenericPage(await _get(link.url, follow: true))));
     }

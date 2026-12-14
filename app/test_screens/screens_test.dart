@@ -4,6 +4,7 @@
 //
 // Output lands in test_screens/shots/. Uses seeded data and painted stand-in
 // images, so no device, backend or network is needed.
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -33,8 +34,9 @@ import 'package:stash/ui/theme.dart';
 import 'package:stash/ui/widgets.dart';
 import 'package:stash/ui/wide_shell.dart';
 import 'package:stash/ui/post_card.dart';
-import 'package:stash/services/social.dart' show Receipt;
-import 'package:stash/ui/social/chats_screen.dart' show Ticks;
+import 'package:stash/services/social.dart' show LinkPreview, Receipt;
+import 'package:stash/ui/social/chats_screen.dart' show LinkPreviewCard, LinkText, Ticks;
+import 'package:stash/ui/social/common.dart' show showProfile;
 
 class _Painted extends ImageProvider<_Painted> {
   const _Painted(this.image);
@@ -99,6 +101,23 @@ class _FakeApi extends Api {
           'username': 'nermin',
           'bio': 'Recipes, travel and workouts I keep meaning to try.',
           'avatar': null,
+        },
+      };
+    }
+    if (path == '/v1/social/profile') {
+      return {
+        'profile': {
+          'id': '00000000-0000-4000-8000-000000000002',
+          'name': 'Ana Lee',
+          'username': 'ana',
+          'avatar': null,
+          'bio': 'Weeknight dinners, city breaks and the odd 10k. Send me your best pasta.',
+          'state': 'friends',
+          'friends': 12,
+          'publicFolders': [
+            {'id': 'f1', 'name': 'Pasta night', 'emoji': '🍝', 'color': 2, 'count': 14},
+            {'id': 'f2', 'name': 'Weekend trips along the Adriatic coast with the whole family', 'emoji': '🚗', 'color': 5, 'count': 31},
+          ],
         },
       };
     }
@@ -686,7 +705,113 @@ void main() {
     await shot(t, 'post_details', (repo, store) async {
       final f = store.folders.firstWhere((f) => f.name == 'Recipes');
       return FolderScreen(store: store, folderId: f.id);
-    }, after: () => t.tap(find.bySemanticsLabel('Post details').last));
+    }, after: () async {
+      await t.tap(find.bySemanticsLabel('Post actions').last);
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pump(const Duration(milliseconds: 500));
+      await t.tap(find.text('Details'));
+    });
+  });
+
+  testWidgets('post menu', (t) async {
+    await shot(t, 'post_menu', (repo, store) async {
+      final f = store.folders.firstWhere((f) => f.name == 'Recipes');
+      return FolderScreen(store: store, folderId: f.id);
+    }, after: () => t.tap(find.bySemanticsLabel('Post actions').last));
+  });
+
+  testWidgets('post with several photos', (t) async {
+    await shot(t, 'post_gallery', (repo, store) async {
+      await repo.db.update(
+        'posts',
+        {'media': jsonEncode(['https://img.example/1.jpg', 'https://img.example/2.jpg', 'https://img.example/3.jpg', 'https://img.example/4.jpg'])},
+        where: "author = 'pasta.grannies'",
+      );
+      await store.reload();
+      final f = store.folders.firstWhere((f) => f.name == 'Recipes');
+      return FolderScreen(store: store, folderId: f.id);
+    }, after: () async {
+      await t.tap(find.bySemanticsLabel('Post actions').last);
+      await t.pump(const Duration(milliseconds: 500));
+      await t.pump(const Duration(milliseconds: 500));
+      await t.tap(find.text('Details'));
+    });
+  });
+
+  testWidgets('profile', (t) async {
+    await shot(t, 'profile', (repo, store) async {
+      final s = _withApi(store, repo);
+      await s.auth.signUp(name: 'Nermin', email: 'nermin@example.com', password: 'secret1');
+      return Scaffold(
+        body: Builder(
+          builder: (context) => Center(
+            child: FilledButton(
+              onPressed: () => showProfile(context, s, '00000000-0000-4000-8000-000000000002'),
+              child: const Text('Open profile'),
+            ),
+          ),
+        ),
+      );
+    }, after: () => t.tap(find.text('Open profile')));
+  });
+
+  testWidgets('chat links', (t) async {
+    await shot(t, 'chat_links', (_, store) async {
+      Widget side(bool mine, Widget child) =>
+          Align(alignment: mine ? Alignment.centerRight : Alignment.centerLeft, child: child);
+      return Scaffold(
+        appBar: AppBar(title: const Text('Ana Lee')),
+        body: ListView(
+          padding: const EdgeInsets.all(12),
+          children: [
+            side(
+              false,
+              LinkPreviewCard(
+                store: store,
+                mine: false,
+                preview: const LinkPreview({
+                  'url': 'https://www.instagram.com/p/ABC123/',
+                  'site': 'Instagram',
+                  'title': 'Pasta Grannies',
+                  'description': 'Creamy garlic butter pasta in 15 minutes #pasta #dinner',
+                  'image': 'https://img.example/2.jpg',
+                  'platform': 'instagram',
+                  'author': 'pasta.grannies',
+                  'photos': 5,
+                }),
+              ),
+            ),
+            const SizedBox(height: 12),
+            side(
+              true,
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                decoration: BoxDecoration(color: const Color(0xFF5B5BD6), borderRadius: BorderRadius.circular(18)),
+                child: const LinkText(
+                  'This one https://en.wikipedia.org/wiki/Pasta',
+                  style: TextStyle(color: Colors.white, fontSize: 15),
+                ),
+              ),
+            ),
+            const SizedBox(height: 4),
+            side(
+              true,
+              LinkPreviewCard(
+                store: store,
+                mine: true,
+                preview: const LinkPreview({
+                  'url': 'https://en.wikipedia.org/wiki/Pasta',
+                  'site': 'en.wikipedia.org',
+                  'title': 'Pasta - Wikipedia',
+                  'description': 'Pasta is a type of food typically made from an unleavened dough of wheat flour.',
+                  'image': 'https://img.example/3.jpg',
+                }),
+              ),
+            ),
+          ],
+        ),
+      );
+    });
   });
 
   testWidgets('folder without previews', (t) async {

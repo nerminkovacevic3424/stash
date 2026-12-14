@@ -12,6 +12,7 @@ import '../services/link_parser.dart';
 import '../services/reminders.dart';
 import 'dialogs.dart';
 import 'folder_sheets.dart';
+import 'gallery.dart';
 import 'post_details.dart';
 import 'theme.dart';
 import 'undo.dart';
@@ -53,6 +54,7 @@ const _apps = <Platform2, List<String>>{
   Platform2.youtube: ['com.google.android.youtube'],
   Platform2.facebook: ['com.facebook.katana', 'com.facebook.lite'],
   Platform2.x: ['com.twitter.android'],
+  Platform2.pinterest: ['com.pinterest'],
 };
 
 /// Opens the original post in the platform's own app when it is installed,
@@ -158,7 +160,7 @@ Future<String?> _editNote(BuildContext context, Post post) => promptText(
   allowEmpty: true,
 );
 
-/// The "more" affordance on a card: opens the details sheet.
+/// The "more" affordance on a card: a short menu of what you can do with the post.
 class _PostMenu extends StatelessWidget {
   const _PostMenu({required this.store, required this.post, required this.child});
   final Store store;
@@ -168,9 +170,87 @@ class _PostMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Semantics(
     button: true,
-    label: 'Post details',
-    child: InkResponse(radius: 26, onTap: () => showPostDetails(context, store, post), child: child),
+    label: 'Post actions',
+    child: InkResponse(radius: 26, onTap: () => showPostMenu(context, store, post), child: child),
   );
+}
+
+/// The ··· menu, as a sheet: the same actions as on the website, plus the details.
+Future<void> showPostMenu(BuildContext context, Store store, Post post) async {
+  final reminder = post.remindAt != null && post.remindAt!.isAfter(DateTime.now());
+  final action = await showModalBottomSheet<Object>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (sheet) {
+      final scheme = Theme.of(sheet).colorScheme;
+      Widget item(IconData icon, String label, Object value, {Color? color}) => ListTile(
+        leading: Icon(icon, color: color ?? scheme.onSurfaceVariant),
+        title: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w500)),
+        onTap: () => Navigator.pop(sheet, value),
+      );
+      return SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheet).height * 0.85),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Row(
+                    children: [
+                      PostThumb(url: post.thumbnailUrl, platform: post.platform, size: 44, radius: 10),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          postTitle(post),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(sheet).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                item(
+                  Icons.open_in_new_rounded,
+                  post.platform == Platform2.other ? 'Open link' : 'Open in ${post.platform.label}',
+                  PostAction.open,
+                ),
+                item(Icons.info_outline_rounded, 'Details', 'details'),
+                item(
+                  post.favorite ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                  post.favorite ? 'Remove from favorites' : 'Add to favorites',
+                  PostAction.favorite,
+                ),
+                item(
+                  post.watched ? Icons.remove_done_rounded : Icons.check_circle_outline_rounded,
+                  post.watched ? 'Mark as not watched' : 'Mark as watched',
+                  PostAction.watched,
+                ),
+                item(Icons.notifications_none_rounded, reminder ? 'Change reminder' : 'Remind me', PostAction.remind),
+                item(Icons.drive_file_move_outline, 'Move to…', PostAction.move),
+                item(Icons.sticky_note_2_outlined, post.note == null ? 'Add a note' : 'Edit note', PostAction.note),
+                if (store.auth.hasAccount) item(Icons.send_outlined, 'Send to a friend', PostAction.send),
+                item(Icons.link_rounded, 'Copy link', PostAction.copy),
+                const Divider(height: 1),
+                item(Icons.delete_outline_rounded, 'Delete', PostAction.delete, color: scheme.error),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+  if (!context.mounted) return;
+  if (action == 'details') {
+    await showPostDetails(context, store, post);
+  } else if (action is PostAction) {
+    await runPostAction(context, store, post, action);
+  }
 }
 
 /// Visual card for folder grids: tall thumbnail with the author over it, the
@@ -222,6 +302,7 @@ class PostTile extends StatelessWidget {
                   children: [
                     PostImage(url: post.thumbnailUrl, platform: post.platform, iconSize: 30),
                     Positioned(left: 8, top: 8, child: PlatformBadge(post.platform, size: 22)),
+                    if (post.media.length > 1) Positioned(right: 8, bottom: 8, child: PhotoCount(post.media.length)),
                     if (selecting) ...[
                       if (selected!) Positioned.fill(child: ColoredBox(color: scheme.primary.withValues(alpha: 0.28))),
                       Positioned(

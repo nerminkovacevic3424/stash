@@ -12,6 +12,7 @@ Color platformColor(Platform2 p) => switch (p) {
   Platform2.youtube => const Color(0xFFE5332A),
   Platform2.facebook => const Color(0xFF1877F2),
   Platform2.x => const Color(0xFF536471),
+  Platform2.pinterest => const Color(0xFFE60023),
   Platform2.other => const Color(0xFF6E6AD8),
 };
 
@@ -29,6 +30,7 @@ class PlatformBadge extends StatelessWidget {
       Platform2.youtube => (const Color(0xFFE5332A), Icons.play_arrow_rounded),
       Platform2.facebook => (const Color(0xFF1877F2), Icons.facebook),
       Platform2.x => (Colors.black, null),
+      Platform2.pinterest => (const Color(0xFFE60023), Icons.push_pin_rounded),
       Platform2.other => (const Color(0xFF5B6270), Icons.link_rounded),
     };
     return Semantics(
@@ -66,10 +68,21 @@ ImageProvider Function(String url) postImageProvider = kIsWeb
 /// A post image that fills its box. While loading, or when there is no
 /// (working) image, it shows a soft tile tinted for the post's platform.
 class PostImage extends StatelessWidget {
-  const PostImage({super.key, required this.url, this.platform, this.iconSize = 28});
+  const PostImage({
+    super.key,
+    required this.url,
+    this.platform,
+    this.iconSize = 28,
+    this.fit = BoxFit.cover,
+    this.onError,
+  });
   final String? url;
   final Platform2? platform;
   final double iconSize;
+  final BoxFit fit;
+
+  /// Called (after the frame) when the picture fails to load.
+  final VoidCallback? onError;
 
   @override
   Widget build(BuildContext context) {
@@ -111,10 +124,13 @@ class PostImage extends StatelessWidget {
         final px = !kIsWeb && side.isFinite ? (side * MediaQuery.devicePixelRatioOf(context)).ceil() : null;
         return Image(
           image: ResizeImage.resizeIfNeeded(px, null, postImageProvider(url!)),
-          fit: BoxFit.cover,
+          fit: fit,
           gaplessPlayback: true,
           frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : placeholder,
-          errorBuilder: (_, _, _) => placeholder,
+          errorBuilder: (_, _, _) {
+            if (onError != null) WidgetsBinding.instance.addPostFrameCallback((_) => onError!());
+            return placeholder;
+          },
         );
       },
     );

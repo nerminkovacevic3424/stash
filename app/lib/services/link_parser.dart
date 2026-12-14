@@ -21,6 +21,15 @@ const _hosts = <Platform2, Set<String>>{
 };
 const _ttShortHosts = {'vm.tiktok.com', 'vt.tiktok.com'};
 
+/// pinterest.com and its country sites (de.pinterest.com, pinterest.co.uk, ...). pin.it is its short link.
+final _pinterestHost = RegExp(r'^(?:[a-z]{2,3}\.)?pinterest\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$');
+
+/// First path segments on Pinterest that are pages, not people.
+const _pinReserved = {
+  'pin', 'search', 'ideas', 'today', 'explore', 'settings', 'business', 'login', 'topics', 'categories', 'videos',
+  'shopping', 'news_hub', 'resource', 'url_shortener', 'about', 'password', 'signup',
+};
+
 /// Query parameters that only track where a link was shared from.
 const _tracking = {
   'fbclid',
@@ -47,6 +56,7 @@ Platform2 platformOfHost(String host) {
   for (final e in _hosts.entries) {
     if (e.value.contains(host)) return e.key;
   }
+  if (host == 'pin.it' || _pinterestHost.hasMatch(host)) return Platform2.pinterest;
   return Platform2.other;
 }
 
@@ -173,9 +183,39 @@ LinkInfo? canonicalize(String raw) {
         author: author,
       );
 
+    case Platform2.pinterest:
+      if (host == 'pin.it' || (seg.isNotEmpty && seg.first == 'url_shortener')) {
+        return LinkInfo(platform: platform, url: 'https://$host${u.path}', needsResolve: true);
+      }
+      final pin = seg.length >= 2 && seg[0] == 'pin' ? RegExp(r'(\d{5,})$').firstMatch(seg[1])?.group(1) : null;
+      if (pin != null) return LinkInfo(platform: platform, url: 'https://www.pinterest.com/pin/$pin/');
+      final person = seg.isNotEmpty && !_pinReserved.contains(seg[0].toLowerCase()) && !seg[0].startsWith('_') ? seg[0] : null;
+      if (person != null && seg.length >= 2 && !seg[1].startsWith('_')) {
+        return LinkInfo(
+          platform: platform,
+          url: 'https://www.pinterest.com/$person/${seg[1]}/',
+          author: person.toLowerCase(),
+        );
+      }
+      return LinkInfo(
+        platform: platform,
+        url: 'https://www.pinterest.com/${seg.join('/')}${seg.isEmpty ? '' : '/'}',
+        author: person?.toLowerCase(),
+      );
+
     case Platform2.other:
       return LinkInfo(platform: platform, url: _clean(u));
   }
+}
+
+/// Links whose photos (a carousel, a photo post, a Pinterest board) only the server can list.
+bool mayHaveSlides(String url) {
+  final link = canonicalize(url);
+  if (link == null) return false;
+  final path = Uri.tryParse(link.url)?.path ?? '';
+  return link.platform == Platform2.pinterest ||
+      (link.platform == Platform2.instagram && path.startsWith('/p/')) ||
+      (link.platform == Platform2.tiktok && path.contains('/photo/'));
 }
 
 /// The video id in a YouTube link of any shape, if it has one.
