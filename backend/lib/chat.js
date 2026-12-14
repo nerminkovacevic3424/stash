@@ -1,5 +1,6 @@
 import { fail, avatarPath } from './accounts.js';
 import { person, userId } from './social.js';
+import { firstLink, linkPreview } from './preview.js';
 
 export const MAX_GROUP = 50;
 const MAX_TEXT = 4000;
@@ -41,21 +42,43 @@ const message = (r) => ({
   kind: r.kind,
   text: r.deleted_at ? '' : r.body,
   attachment: r.deleted_at ? null : r.attachment,
+  // The first link's title, text and picture; arrives as an updated message a moment after the message itself.
+  preview: r.deleted_at ? null : r.preview ?? null,
   clientId: r.client_id,
   createdAt: r.created_at,
   deleted: r.deleted_at != null,
 });
 
-const MESSAGE_COLS = `m.id, m.conversation_id, m.kind, m.body, m.attachment, m.client_id, m.created_at, m.deleted_at,
+const MESSAGE_COLS = `m.id, m.conversation_id, m.kind, m.body, m.attachment, m.preview, m.client_id, m.created_at, m.deleted_at,
   s.id as sender_id, s.name as sender_name, s.username as sender_username, s.avatar_v as sender_avatar`;
 
 /** One-to-one and group chats between friends. */
 export class Chat {
-  constructor(db, hub, social, sharing) {
+  constructor(db, hub, social, sharing, { previewer = linkPreview } = {}) {
     this.db = db;
     this.hub = hub;
     this.social = social;
     this.sharing = sharing;
+    this.previewer = previewer;
+    /** Previews still being fetched, so tests (and shutdown) can wait for them. */
+    this.pending = new Set();
+  }
+
+  /** Fetches the preview of a message's first link, stores it and sends the message again with it. */
+  #preview(id, msgId, url) {
+    const job = (async () => {
+      const preview = await this.previewer(url).catch(() => null);
+      if (!preview) return;
+      const { rows } = await this.db.query(
+        `update messages set preview = $2 where id = $1 and deleted_at is null returning id`,
+        [msgId, JSON.stringify(preview)],
+      );
+      if (!rows.length) return;
+      const { rows: out } = await this.db.query(`select ${MESSAGE_COLS} from messages m left join users s on s.id = m.sender_id where m.id = $1`, [msgId]);
+      await this.#announce(id, message(out[0]));
+    })().catch((err) => console.error('link preview failed:', err?.message));
+    this.pending.add(job);
+    job.finally(() => this.pending.delete(job));
   }
 
   async #membership(userId, id, client = this.db) {
@@ -297,6 +320,8 @@ export class Chat {
       // Also tells the others that the sender has read everything before it.
       await this.#receipts(id);
       await this.#notify(conv, user, body, att);
+      const link = att ? null : firstLink(body);
+      if (link) this.#preview(id, Number(msg.id), link);
     }
     return { message: msg };
   }
@@ -358,7 +383,7 @@ export class Chat {
   /** Deletes one of your own messages for everyone. */
   async deleteMessage(user, { messageId }) {
     const { rows } = await this.db.query(
-      `update messages set deleted_at = now(), body = '', attachment = null
+      `update messages set deleted_at = now(), body = '', attachment = null, preview = null
        where id = $1 and sender_id = $2 and kind != 'system' and deleted_at is null returning conversation_id`,
       [Number(messageId) || 0, user.id],
     );

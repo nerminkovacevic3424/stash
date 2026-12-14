@@ -4,6 +4,8 @@ const TIMEOUT_MS = 4000;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const CACHE_MAX = 2000;
 const cache = new Map(); // url -> { at, value }
+/** At most this many photos are kept for one post (a carousel, or the pins of a board). */
+export const MAX_MEDIA = 50;
 
 // Identify honestly as a link-preview bot. Sites that refuse bots simply yield no
 // preview, and the app saves the bare URL instead.
@@ -130,12 +132,46 @@ export function parseInstagramEmbed(html) {
     ?? html.match(/<div class="Caption">([\s\S]*?)<\/div>/)?.[1];
   // The caption block opens with the author's handle as a link; drop it.
   const caption = block ? stripTags(block.replace(/<a class="CaptionUsername"[\s\S]*?<\/a>/, '')) : null;
+  const cover = img ? decodeEntities(img) : null;
+  const media = instagramSidecar(html);
   return {
     author: handle?.trim().toLowerCase() || null,
     authorName: null,
     caption: caption || null,
-    thumbnailUrl: img ? decodeEntities(img) : null,
+    thumbnailUrl: cover || media[0] || null,
+    media,
   };
+}
+
+/**
+ * The photos of a carousel post. For those the embed page sets isSidecar and
+ * carries the post as JSON (a string inside contextJSON) with one entry per slide.
+ */
+export function instagramSidecar(html) {
+  if (!/"isSidecar":true/.test(html)) return [];
+  const raw = html.match(/"contextJSON":("(?:[^"\\]|\\.)*")/)?.[1];
+  if (!raw) return [];
+  let ctx;
+  try {
+    ctx = JSON.parse(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+  const post = ctx?.gql_data?.shortcode_media ?? ctx?.context?.media ?? ctx?.shortcode_media;
+  const edges = post?.edge_sidecar_to_children?.edges ?? [];
+  const urls = edges.map((e) => e?.node?.display_url || e?.node?.display_resources?.at?.(-1)?.src).filter(Boolean);
+  return cleanMedia(urls);
+}
+
+/** Up to MAX_MEDIA distinct https image addresses. */
+export function cleanMedia(urls) {
+  const out = [];
+  for (const u of urls) {
+    if (typeof u !== 'string' || !/^https:\/\//.test(u) || u.length > 2000 || out.includes(u)) continue;
+    out.push(u);
+    if (out.length >= MAX_MEDIA) break;
+  }
+  return out;
 }
 
 /** TikTok ships the post's details as JSON inside the public page. */
@@ -149,11 +185,81 @@ export function parseTikTokPage(html) {
     return {};
   }
   if (!item) return {};
+  // Photo posts ("/photo/…") list their slides here.
+  const media = cleanMedia((item.imagePost?.images ?? []).map((i) => i?.imageURL?.urlList?.[0]));
   return {
     author: item.author?.uniqueId?.toLowerCase() || null,
     authorName: item.author?.nickname || null,
     caption: item.desc || null,
-    thumbnailUrl: item.video?.cover || item.video?.originCover || item.imagePost?.images?.[0]?.imageURL?.urlList?.[0] || null,
+    thumbnailUrl: item.video?.cover || item.video?.originCover || media[0] || null,
+    media,
+  };
+}
+
+/** The biggest picture Pinterest lists for a pin (its CDN also serves 736x for every pin). */
+function pinImage(images) {
+  if (!images || typeof images !== 'object') return null;
+  if (images.orig?.url) return images.orig.url;
+  const best = Object.values(images).filter((i) => i?.url).sort((a, b) => (b.width ?? 0) - (a.width ?? 0))[0]?.url;
+  return best ? best.replace(/\/(?:236x|237x|474x|564x)\//, '/736x/') : null;
+}
+
+/** The slides of an idea pin, or just its picture. */
+function pinSlides(p) {
+  const pages = p.story_pin_data?.pages ?? [];
+  const slides = pages.length > 1
+    ? pages.map((page) => {
+        for (const b of page?.blocks ?? []) {
+          const img = pinImage(b?.image?.images) || b?.video_data?.video_list?.V_720P?.thumbnail || null;
+          if (img) return img;
+        }
+        return null;
+      })
+    : [];
+  return cleanMedia([...slides, pinImage(p.images)]);
+}
+
+/** A pin, or a whole board, through the JSON that Pinterest's own embed widgets use. */
+export async function pinterest(url) {
+  const seg = new URL(url).pathname.split('/').filter(Boolean);
+  if (seg[0] === 'pin' && /^\d+$/.test(seg[1] ?? '')) {
+    const p = (await getJson(`https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=${seg[1]}`)).data?.[0];
+    if (!p) return {};
+    return pinMeta(p);
+  }
+  if (seg.length === 2) {
+    const d = (await getJson(`https://widgets.pinterest.com/v3/pidgets/boards/${encodeURIComponent(seg[0])}/${encodeURIComponent(seg[1])}/pins/`)).data;
+    if (!d?.board) return {};
+    return boardMeta(d);
+  }
+  return {};
+}
+
+export function pinMeta(p) {
+  const title = decodeEntities(p.story_pin_data?.metadata?.pin_title || p.title || p.grid_title || '').trim();
+  const desc = decodeEntities(p.description || '').trim();
+  const media = pinSlides(p);
+  const handle = p.native_creator?.username || p.pinner?.profile_url?.match(/pinterest\.com\/([^/]+)/)?.[1] || p.pinner?.username;
+  return {
+    author: handle?.toLowerCase() || null,
+    authorName: decodeEntities(p.native_creator?.full_name || p.pinner?.full_name || '') || null,
+    caption: [title, desc].filter((t, i, a) => t && a.indexOf(t) === i).join('\n\n') || null,
+    thumbnailUrl: media[0] || null,
+    media,
+  };
+}
+
+export function boardMeta(d) {
+  const media = cleanMedia((d.pins ?? []).map((p) => pinImage(p.images)));
+  const name = decodeEntities(d.board.name || '').trim();
+  const desc = decodeEntities(d.board.description || '').trim();
+  const handle = d.user?.profile_url?.match(/pinterest\.com\/([^/]+)/)?.[1] || d.board.url?.split('/').filter(Boolean)[0];
+  return {
+    author: handle?.toLowerCase() || null,
+    authorName: decodeEntities(d.user?.full_name || '') || null,
+    caption: [name && `${name} (board)`, desc].filter(Boolean).join('\n\n') || null,
+    thumbnailUrl: media[0] || d.board.image_thumbnail_url || null,
+    media,
   };
 }
 
@@ -162,7 +268,10 @@ const BOILERPLATE = new Set([
   'log into facebook',
 ]);
 
-const merge = (a, b) => Object.fromEntries(['author', 'authorName', 'caption', 'thumbnailUrl'].map((k) => [k, a[k] || b[k] || null]));
+const merge = (a, b) => ({
+  ...Object.fromEntries(['author', 'authorName', 'caption', 'thumbnailUrl'].map((k) => [k, a[k] || b[k] || null])),
+  media: a.media?.length ? a.media : b.media ?? [],
+});
 
 /** Resolves short links, then fetches preview metadata. Never throws. */
 export async function fetchMetadata(rawUrl) {
@@ -174,12 +283,15 @@ export async function fetchMetadata(rawUrl) {
 
   let meta = {};
   try {
-    const first = { tiktok, instagram: instagramOembed, youtube }[link.platform];
+    const first = { tiktok, instagram: instagramOembed, youtube, pinterest }[link.platform];
     meta = first ? await first(link.url).catch(() => ({})) : {};
     if (!meta.caption || !meta.thumbnailUrl) {
       meta = merge(meta, await openGraph(link.url, link.platform).catch(() => ({})));
     }
-    if (!meta.caption || !meta.thumbnailUrl) {
+    // Carousels and photo posts: only the embed page (Instagram) or the post page (TikTok) lists every photo.
+    const path = new URL(link.url).pathname;
+    const slides = (link.platform === 'instagram' && path.startsWith('/p/')) || (link.platform === 'tiktok' && path.includes('/photo/'));
+    if (!meta.caption || !meta.thumbnailUrl || slides) {
       const more =
         link.platform === 'tiktok'
           ? getHtml(link.url).then(parseTikTokPage)
@@ -202,6 +314,8 @@ export async function fetchMetadata(rawUrl) {
     authorName: meta.authorName || null,
     caption: meta.caption || null,
     thumbnailUrl: meta.thumbnailUrl || null,
+    // Every photo of a carousel, photo post or board; empty for a single video or photo.
+    media: (meta.media?.length ?? 0) > 1 ? meta.media : [],
     hashtags: hashtagsOf(meta.caption),
     ok: Boolean(meta.caption || meta.thumbnailUrl || meta.author),
   };

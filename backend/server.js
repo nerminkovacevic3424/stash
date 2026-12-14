@@ -339,13 +339,13 @@ async function emailLinkPage(req, res, path, accounts) {
   }
 }
 
-export function createServer({ db = null, mail, push: pushOptions } = {}) {
+export function createServer({ db = null, mail, push: pushOptions, previewer } = {}) {
   const accounts = db ? new Accounts(db, mail && { mail }) : null;
   const sync = db ? new Sync(db) : null;
   const hub = new Hub();
   const social = db ? new Social(db, hub) : null;
   const sharing = db ? new Sharing(db, hub, social) : null;
-  const chat = db ? new Chat(db, hub, social, sharing) : null;
+  const chat = db ? new Chat(db, hub, social, sharing, previewer ? { previewer } : {}) : null;
   const push = db ? new Push(db, pushOptions) : null;
   const qr = db ? new QrLogin(db, accounts) : null;
   if (social) social.push = push;

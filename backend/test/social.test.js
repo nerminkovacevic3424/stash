@@ -19,7 +19,10 @@ before(async () => {
   );
   await db.migrate();
   await db.migrate(); // running it twice must be safe
-  server = createServer({ db, mail: async () => {} });
+  // Link previews come from a stand-in, so the tests never reach the internet.
+  const previewer = async (link) =>
+    link.includes('example.org') ? { url: link, site: 'example.org', title: 'Pasta night', description: 'Five recipes', image: 'https://example.org/p.jpg', platform: null, author: null } : null;
+  server = createServer({ db, mail: async () => {}, previewer });
   await new Promise((r) => server.listen(0, r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -288,6 +291,8 @@ test('one-to-one chat', { skip }, async () => {
   assert.equal(sent.message.sender.id, ana.id);
   const ev = await live.waitFor('message');
   assert.equal(ev.data.message.id, sent.message.id);
+  assert.equal(ev.data.message.preview, null, 'no link, no preview');
+
 
   // Ben's app is open, so it is delivered at once, but not read yet.
   const anaLive = listen(ana.token);
@@ -459,6 +464,24 @@ test('group chat: admins, members, leaving', { skip }, async () => {
   // One-to-one chats cannot be left.
   const direct = ben1.conversations.find((c) => c.kind === 'direct');
   assert.equal((await call('/v1/chat/leave', { token: ben.token, body: { conversationId: direct.id } })).status, 422);
+});
+
+test('links in chat messages get a preview', { skip }, async () => {
+  const { conversation } = await ok('/v1/chat/direct', { token: ana.token, body: { userId: ben.id } });
+  const live = listen(ben.token);
+  await live.waitFor('hello');
+  // A link gets a preview a moment later, as the same message sent again.
+  const linked = await ok('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: 'look https://example.org/pasta.', clientId: 'c-link' } });
+  assert.equal(linked.message.preview, null);
+  const update = await live.waitFor('message', (d) => d.message.id === linked.message.id && d.message.preview);
+  assert.equal(update.data.message.preview.title, 'Pasta night');
+  const withPreview = await ok('/v1/chat/messages', { token: ben.token, body: { conversationId: conversation.id } });
+  assert.equal(withPreview.messages.find((m) => m.id === linked.message.id).preview.image, 'https://example.org/p.jpg');
+  await ok('/v1/chat/delete', { token: ana.token, body: { messageId: linked.message.id } });
+  const gone = await ok('/v1/chat/messages', { token: ben.token, body: { conversationId: conversation.id } });
+  assert.equal(gone.messages.find((m) => m.id === linked.message.id).preview, null, 'deleting drops the preview');
+  await ok('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: 'https://unknown.example/x', clientId: 'c-nolink' } });
+  await live.close();
 });
 
 test('events need a valid sign-in; deleting an account cleans up', { skip }, async () => {
