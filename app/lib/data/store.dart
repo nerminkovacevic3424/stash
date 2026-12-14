@@ -16,8 +16,9 @@ class Store extends ChangeNotifier {
   Store(this.repo, {String? backendUrl, Api? api}) : api = api ?? Api(baseUrl: backendUrl) {
     suggester = Suggester(repo, this.api);
     queue = PendingQueue(repo, this.api, suggester);
-    sync = SyncService(repo);
-    auth = Auth(repo);
+    auth = Auth(repo, this.api);
+    sync = SyncService(repo, this.api, auth);
+    auth.beforeSignIn = sync.adopt;
   }
 
   final Repo repo;
@@ -113,6 +114,30 @@ class Store extends ChangeNotifier {
       debugPrint('background work failed: $e');
     }
     if (changed) await reload();
+  }
+
+  /// Signs out and removes the library from this device; it stays in the
+  /// account. Returns false, doing nothing, when some saves have not reached
+  /// the server yet and [force] is not set.
+  Future<bool> signOut({bool force = false}) async {
+    if (auth.hasAccount) {
+      try {
+        await sync.sync(); // waits for one already running…
+        await sync.sync(); // …then sends anything saved meanwhile
+      } catch (_) {}
+      if (!force && await sync.unsynced() > 0) return false;
+      await sync.clearLibrary();
+    }
+    await auth.signOut();
+    await reload();
+    return true;
+  }
+
+  /// Deletes the account on the server, then its library on this device.
+  Future<void> deleteAccount(String password) async {
+    await auth.deleteAccount(password);
+    await sync.clearLibrary();
+    await reload();
   }
 
   /// Moving a post by hand teaches the suggester, like an override in the share sheet.

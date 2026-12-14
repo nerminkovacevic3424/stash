@@ -1,64 +1,116 @@
+import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import '../data/repo.dart';
+import 'api.dart';
 
-/// Who is signed in.
+/// Who is using the app: an account on the Swoopsy server, or a guest whose
+/// library lives only on this device.
 class AuthUser {
-  const AuthUser({required this.email, required this.name});
+  const AuthUser({required this.id, required this.email, required this.name, this.emailVerified = false});
+
+  /// Someone using the app without an account.
+  static const guest = AuthUser(id: '', email: '', name: '');
+
+  final String id;
   final String email;
   final String name;
+  final bool emailVerified;
 
-  bool get isDemo => email == Auth.demoEmail;
-  String get initial => (name.isNotEmpty ? name : email).substring(0, 1).toUpperCase();
+  bool get isGuest => id.isEmpty;
+  String get initial {
+    final s = name.isNotEmpty ? name : email;
+    return s.isEmpty ? '?' : s.substring(0, 1).toUpperCase();
+  }
+
+  factory AuthUser.fromJson(Map<String, dynamic> j) => AuthUser(
+    id: j['id'] as String,
+    email: j['email'] as String,
+    name: j['name'] as String? ?? '',
+    emailVerified: j['emailVerified'] == true,
+  );
+
+  Map<String, Object?> toJson() => {'id': id, 'email': email, 'name': name, 'emailVerified': emailVerified};
 }
 
 /// Thrown with a message that can be shown to the user as is.
 class AuthError implements Exception {
   const AuthError(this.message);
   final String message;
+
+  @override
+  String toString() => message;
 }
 
-/// PLACEHOLDER sign-in that lives entirely on this phone.
+/// Accounts on the Swoopsy server (backend/lib/accounts.js).
 ///
-/// There is no server behind it: accounts are rows in the local database and
-/// a built-in demo account always works. It exists so the sign-in screens and
-/// account settings can be built and used before a real identity service
-/// (Firebase Auth, Supabase Auth) is connected. When that happens, replace
-/// the bodies of [signIn], [signUp], [changePassword] and [deleteAccount];
-/// the screens only depend on this class's methods.
-///
-/// It protects nothing: anyone holding the phone can use the demo account.
+/// The server hands out a session token on sign-in. It is kept on the device
+/// with the user's profile, so the app opens signed in without a network
+/// round trip; [refresh] checks it with the server in the background.
 class Auth extends ChangeNotifier {
-  Auth(this.repo);
+  Auth(this.repo, this.api);
   final Repo repo;
+  final Api api;
 
-  /// The built-in account. Shown on the sign-in screen behind "Use demo account".
-  static const demoEmail = 'demo@stash.app';
-  static const demoPassword = 'stash-demo';
-  static const _demoName = 'Demo';
+  static const minPassword = 8;
+  static const _sessionKey = 'auth_session';
 
-  static const _sessionKey = 'auth_user';
-  static const _accountsKey = 'auth_accounts';
+  /// Runs after the server accepts a sign-in and before the app shows the
+  /// library, with the account id. The store uses it to hand the local
+  /// library over to the account (see SyncService.adopt).
+  Future<void> Function(String userId)? beforeSignIn;
 
   AuthUser? _user;
+  String? _token;
+
   AuthUser? get user => _user;
+  String? get token => _token;
+
+  /// Past the sign-in screen: with an account or as a guest.
   bool get signedIn => _user != null;
+
+  /// Signed in to a real account, so the library syncs.
+  bool get hasAccount => _token != null;
 
   /// Restores the session saved by the last launch.
   Future<void> load() async {
     final raw = await repo.kv(_sessionKey);
-    if (raw == null) return;
-    try {
-      final j = jsonDecode(raw) as Map<String, dynamic>;
-      _user = AuthUser(email: j['email'] as String, name: j['name'] as String? ?? '');
-    } catch (_) {
-      _user = null;
+    if (raw != null) {
+      try {
+        final j = jsonDecode(raw) as Map<String, dynamic>;
+        if (j['guest'] == true) {
+          _user = AuthUser.guest;
+        } else {
+          _token = j['token'] as String;
+          _user = AuthUser.fromJson(j['user'] as Map<String, dynamic>);
+        }
+      } catch (_) {
+        _user = null;
+        _token = null;
+      }
+    } else if (await repo.kv('auth_user') != null) {
+      // Signed in with the old on-device accounts: carry on as a guest, so
+      // nobody is locked out of their library. Signing in later moves it into
+      // the account.
+      _user = AuthUser.guest;
+      await _save();
     }
+    // The old on-device accounts kept password hashes here; nothing reads them now.
+    if (await repo.kv('auth_accounts') != null) await repo.setKv('auth_accounts', null);
+    if (await repo.kv('auth_user') != null) await repo.setKv('auth_user', null);
+    if (hasAccount) unawaited(refresh());
   }
+
+  Future<void> _save() => repo.setKv(
+    _sessionKey,
+    _user == null
+        ? null
+        : _user!.isGuest
+        ? jsonEncode({'guest': true})
+        : jsonEncode({'token': _token, 'user': _user!.toJson()}),
+  );
 
   static String? validateEmail(String? value) {
     final v = value?.trim() ?? '';
@@ -66,103 +118,120 @@ class Auth extends ChangeNotifier {
     return RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(v) ? null : 'That does not look like an email';
   }
 
-  static String? validatePassword(String? value) => (value ?? '').length >= 6 ? null : 'Use at least 6 characters';
+  static String? validatePassword(String? value) =>
+      (value ?? '').length >= minPassword ? null : 'Use at least $minPassword characters';
 
-  Future<Map<String, dynamic>> _accounts() async {
-    final raw = await repo.kv(_accountsKey);
-    if (raw == null) return {};
+  /// Runs a server call, turning failures into messages for the screen.
+  Future<Map<String, dynamic>> _call(
+    String path, {
+    Map<String, Object?>? body,
+    bool get = false,
+    bool auth = true,
+  }) async {
     try {
-      return jsonDecode(raw) as Map<String, dynamic>;
-    } catch (_) {
-      return {};
+      return await api.call(path, body: body, get: get, token: auth ? _token : null);
+    } on Unreachable {
+      throw const AuthError('Can\'t reach the Swoopsy server. Check your connection and try again.');
+    } on ApiError catch (e) {
+      if (auth && e.signedOut && _token != null) await _clear();
+      throw AuthError(e.message);
     }
   }
 
-  // Passwords of local accounts are kept only as a salted hash.
-  static String _hash(String password, String salt) => sha256.convert(utf8.encode('$salt:$password')).toString();
-
-  static String _newSalt() {
-    final r = Random.secure();
-    return List.generate(16, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
-  }
-
-  Future<void> _start(AuthUser user) async {
+  Future<void> _start(Map<String, dynamic> answer) async {
+    final user = AuthUser.fromJson(answer['user'] as Map<String, dynamic>);
+    await beforeSignIn?.call(user.id);
+    _token = answer['token'] as String;
     _user = user;
-    await repo.setKv(_sessionKey, jsonEncode({'email': user.email, 'name': user.name}));
+    await _save();
     notifyListeners();
   }
 
-  Future<void> signIn(String email, String password) async {
-    email = email.trim().toLowerCase();
-    if (email == demoEmail && password == demoPassword) {
-      return _start(const AuthUser(email: demoEmail, name: _demoName));
-    }
-    final account = (await _accounts())[email];
-    if (account is! Map || _hash(password, account['salt'] as String) != account['hash']) {
-      throw const AuthError('Wrong email or password');
-    }
-    await _start(AuthUser(email: email, name: account['name'] as String? ?? ''));
+  Future<void> _setUser(Map<String, dynamic> answer) async {
+    if (_token == null) return;
+    _user = AuthUser.fromJson(answer['user'] as Map<String, dynamic>);
+    await _save();
+    notifyListeners();
   }
 
-  Future<void> signInWithDemo() => signIn(demoEmail, demoPassword);
-
-  Future<void> signUp({required String name, required String email, required String password}) async {
-    email = email.trim().toLowerCase();
-    final accounts = await _accounts();
-    if (email == demoEmail || accounts.containsKey(email)) {
-      throw const AuthError('An account with this email already exists. Sign in instead.');
-    }
-    final salt = _newSalt();
-    accounts[email] = {'name': name.trim(), 'salt': salt, 'hash': _hash(password, salt)};
-    await repo.setKv(_accountsKey, jsonEncode(accounts));
-    await _start(AuthUser(email: email, name: name.trim()));
-  }
-
-  Future<void> signOut() async {
+  /// Forgets the session on this device only.
+  Future<void> _clear() async {
+    _token = null;
     _user = null;
-    await repo.setKv(_sessionKey, null);
+    await _save();
     notifyListeners();
+  }
+
+  /// Picks up changes made elsewhere (name, confirmed email). Signs out
+  /// quietly if the server no longer accepts the session; does nothing offline.
+  Future<void> refresh() async {
+    if (_token == null) return;
+    try {
+      await _setUser(await api.call('/v1/auth/me', get: true, token: _token));
+    } on ApiError catch (e) {
+      if (e.signedOut) await _clear();
+    } on Unreachable {
+      // Offline: keep the saved profile.
+    }
+  }
+
+  /// The server turned the session down during sync.
+  Future<void> sessionExpired() => _token == null ? Future.value() : _clear();
+
+  Future<void> signIn(String email, String password) async =>
+      _start(await _call('/v1/auth/login', body: {'email': email.trim(), 'password': password}, auth: false));
+
+  Future<void> signUp({required String name, required String email, required String password}) async => _start(
+    await _call(
+      '/v1/auth/register',
+      body: {'name': name.trim(), 'email': email.trim(), 'password': password},
+      auth: false,
+    ),
+  );
+
+  /// Uses the app without an account; the library stays on this device.
+  Future<void> continueAsGuest() async {
+    _token = null;
+    _user = AuthUser.guest;
+    await _save();
+    notifyListeners();
+  }
+
+  /// Ends the session on the server too. Works offline (the token is then
+  /// just forgotten here).
+  Future<void> signOut() async {
+    final token = _token;
+    if (token != null) {
+      try {
+        await api.call('/v1/auth/logout', token: token, timeout: const Duration(seconds: 6));
+      } catch (_) {}
+    }
+    await _clear();
   }
 
   Future<void> updateName(String name) async {
-    final u = _user;
-    if (u == null) return;
-    name = name.trim();
-    if (!u.isDemo) {
-      final accounts = await _accounts();
-      final account = accounts[u.email];
-      if (account is Map) {
-        account['name'] = name;
-        await repo.setKv(_accountsKey, jsonEncode(accounts));
-      }
-    }
-    await _start(AuthUser(email: u.email, name: name));
+    if (_user?.isGuest ?? true) return;
+    await _setUser(await _call('/v1/auth/profile', body: {'name': name.trim()}));
   }
 
+  /// Other devices are signed out; this one stays in.
   Future<void> changePassword({required String current, required String next}) async {
-    final u = _user;
-    if (u == null) return;
-    if (u.isDemo) throw const AuthError('The demo account has a fixed password.');
-    final accounts = await _accounts();
-    final account = accounts[u.email];
-    if (account is! Map || _hash(current, account['salt'] as String) != account['hash']) {
-      throw const AuthError('Your current password is not right');
-    }
-    final salt = _newSalt();
-    account['salt'] = salt;
-    account['hash'] = _hash(next, salt);
-    await repo.setKv(_accountsKey, jsonEncode(accounts));
+    await _call('/v1/auth/password', body: {'current': current, 'next': next});
   }
 
-  /// Removes the account and signs out. Saved posts are not touched.
-  Future<void> deleteAccount() async {
-    final u = _user;
-    if (u == null) return;
-    if (!u.isDemo) {
-      final accounts = await _accounts()
-        ..remove(u.email);
-      await repo.setKv(_accountsKey, jsonEncode(accounts));
-    }
-    await signOut();
+  /// Emails a link to choose a new password. Answers the same whether or not
+  /// the email has an account.
+  Future<void> requestPasswordReset(String email) async {
+    await _call('/v1/auth/forgot', body: {'email': email.trim()}, auth: false);
+  }
+
+  Future<void> resendVerification() async {
+    await _call('/v1/auth/verify/resend');
+  }
+
+  /// Deletes the account and everything synced to it, then signs out.
+  Future<void> deleteAccount(String password) async {
+    await _call('/v1/auth/delete', body: {'password': password});
+    await _clear();
   }
 }

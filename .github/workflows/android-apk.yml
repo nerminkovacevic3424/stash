@@ -31,14 +31,10 @@ jobs:
         env:
           STASH_BACKEND_URL: ${{ vars.STASH_BACKEND_URL }}
           STASH_APP_KEY: ${{ secrets.STASH_APP_KEY }}
-          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
           flutter build apk --release \
             --dart-define=STASH_BACKEND_URL="$STASH_BACKEND_URL" \
-            --dart-define=STASH_APP_KEY="$STASH_APP_KEY" \
-            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
-            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+            --dart-define=STASH_APP_KEY="$STASH_APP_KEY"
           cp build/app/outputs/flutter-apk/app-release.apk swoopsy.apk
       - uses: actions/upload-artifact@v4
         with:

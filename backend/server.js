@@ -1,32 +1,44 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { brotliCompressSync, gzipSync, constants as zlib } from 'node:zlib';
 import { extractUrl, resolve } from './lib/urls.js';
 import { fetchMetadata } from './lib/metadata.js';
 import { suggestFolder } from './lib/suggest.js';
 import { extractDetails, searchPosts, tidyLibrary } from './lib/assist.js';
+import { connect } from './lib/db.js';
+import { Accounts } from './lib/accounts.js';
+import { Sync } from './lib/sync.js';
+import { message, resetForm } from './lib/pages.js';
 
 const PORT = Number(process.env.PORT || 8787);
 const APP_KEY = process.env.APP_KEY || '';
-const RATE_LIMIT = 60; // requests per minute per IP
-const hits = new Map();
 
-function rateLimited(ip) {
-  const now = Date.now();
-  const h = hits.get(ip);
-  if (!h || now - h.start > 60_000) {
-    hits.set(ip, { start: now, n: 1 });
-    return false;
-  }
-  return ++h.n > RATE_LIMIT;
+/** Fixed-window counter: true once `key` has made more than `max` calls in `windowMs`. */
+function limiter(max, windowMs) {
+  const hits = new Map();
+  setInterval(() => {
+    const cutoff = Date.now() - windowMs;
+    for (const [k, h] of hits) if (h.start < cutoff) hits.delete(k);
+  }, windowMs).unref();
+  return (key) => {
+    const now = Date.now();
+    const h = hits.get(key);
+    if (!h || now - h.start > windowMs) {
+      hits.set(key, { start: now, n: 1 });
+      return false;
+    }
+    return ++h.n > max;
+  };
 }
-setInterval(() => {
-  const cutoff = Date.now() - 60_000;
-  for (const [ip, h] of hits) if (h.start < cutoff) hits.delete(ip);
-}, 60_000).unref();
+const rateLimited = limiter(60, 60_000); // AI and preview calls, per IP
+// Sign-in, sign-up and reset emails, per IP: slows down password guessing.
+const authLimited = limiter(Number(process.env.AUTH_RATE_LIMIT || 30), 15 * 60_000);
+// A first sync of a big library pages through many requests, so sync has
+// its own, larger allowance per account.
+const syncLimited = limiter(600, 60_000);
 
 // Behind a host's load balancer every request arrives from the proxy, so the
 // forwarded address is used instead. Only enable where a proxy really sets it.
@@ -41,7 +53,7 @@ function clientIp(req) {
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, OPTIONS',
-  'access-control-allow-headers': 'content-type, x-app-key',
+  'access-control-allow-headers': 'content-type, x-app-key, authorization',
   'access-control-max-age': '86400',
 };
 
@@ -50,16 +62,21 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-async function readJson(req) {
+async function readBody(req, limit) {
   const chunks = [];
   let size = 0;
   for await (const c of req) {
     size += c.length;
-    if (size > 256 * 1024) throw Object.assign(new Error('body too large'), { status: 413 });
+    if (size > limit) throw Object.assign(new Error('body too large'), { status: 413 });
     chunks.push(c);
   }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readJson(req, limit = 256 * 1024) {
+  const text = await readBody(req, limit);
   try {
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    const body = JSON.parse(text || '{}');
     if (body && typeof body === 'object') return body;
   } catch {}
   throw Object.assign(new Error('invalid JSON'), { status: 400 });
@@ -185,34 +202,141 @@ const routes = {
   'POST /v1/tidy': (body) => quiet('tidy', () => tidyLibrary(body), { merges: [], renames: [], moves: [], groups: [], failed: true }),
 };
 
-const server = http.createServer(async (req, res) => {
-  try {
-    const path = new URL(req.url, 'http://x').pathname;
-    // Browsers ask permission first; the web app runs on another origin.
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, CORS);
-      return res.end();
+// ---- accounts and sync (only when DATABASE_URL is set) ----
+
+const bearer = (req) => /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization ?? ''))?.[1];
+
+/** Routes that need a database. `user` is set for routes marked signedIn. */
+function accountRoutes(accounts, sync) {
+  const ua = (ctx) => ctx.req.headers['user-agent'];
+  return {
+    // Open: rate limited per IP.
+    'POST /v1/auth/register': { open: true, run: (b, ctx) => accounts.register(b, ua(ctx)) },
+    'POST /v1/auth/login': { open: true, run: (b, ctx) => accounts.login(b, ua(ctx)) },
+    'POST /v1/auth/forgot': { open: true, run: (b) => accounts.forgotPassword(b) },
+    'POST /v1/auth/reset': { open: true, run: (b) => accounts.resetPassword(b) },
+    'POST /v1/auth/verify': { open: true, run: (b) => accounts.verifyEmail(b) },
+    // Signed in.
+    'GET /v1/auth/me': { run: (b, { user }) => ({ user: accounts.me(user) }) },
+    'POST /v1/auth/logout': { run: (b, { user }) => accounts.logout(user) },
+    'POST /v1/auth/profile': { run: (b, { user }) => accounts.updateProfile(user, b) },
+    'POST /v1/auth/password': { run: (b, { user }) => accounts.changePassword(user, b) },
+    'POST /v1/auth/verify/resend': { run: (b, { user }) => accounts.resendVerification(user) },
+    'POST /v1/auth/delete': { run: (b, { user }) => accounts.deleteAccount(user, b) },
+    'POST /v1/sync/pull': { sync: true, run: (b, { user }) => sync.pull(user.id, b) },
+    'POST /v1/sync/push': { sync: true, big: true, run: (b, { user }) => sync.push(user.id, b) },
+  };
+}
+
+/** The pages linked from emails: confirm address, choose a new password. */
+async function emailLinkPage(req, res, path, accounts) {
+  const html = (status, body) => {
+    res.writeHead(status, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+      'x-frame-options': 'DENY',
+    });
+    res.end(body);
+  };
+  if (!accounts) return html(503, message('Not available', 'Accounts are not set up on this server.', true));
+  const token = new URL(req.url, 'http://x').searchParams.get('token') ?? '';
+  if (path === '/auth/verify') {
+    try {
+      await accounts.verifyEmail({ token });
+      return html(200, message('Email confirmed', 'Thanks! Your email is confirmed. You can close this page and go back to Swoopsy.'));
+    } catch (err) {
+      return html(err.status ? 400 : 500, message('Link not valid', err.status ? err.message : 'Something went wrong. Try again later.', true));
     }
-    if (req.method === 'GET' && path === '/health') return send(res, 200, { ok: true });
-
-    if ((req.method === 'GET' || req.method === 'HEAD') && !path.startsWith('/v1/')) return serveStatic(path, req, res);
-
-    const handler = routes[`${req.method} ${path}`];
-    if (!handler) return send(res, 404, { error: 'not found' });
-    if (APP_KEY && req.headers['x-app-key'] !== APP_KEY) return send(res, 401, { error: 'unauthorized' });
-    if (rateLimited(clientIp(req))) return send(res, 429, { error: 'slow down' });
-
-    send(res, 200, await handler(await readJson(req)));
-  } catch (err) {
-    if (!err.status) console.error(err);
-    send(res, err.status || 500, { error: err.status ? err.message : 'internal error' });
   }
-});
+  if (req.method === 'GET') return html(200, resetForm(token));
+  if (authLimited(`ip:${clientIp(req)}`)) return html(429, message('Slow down', 'Too many tries. Wait a few minutes.', true));
+  const form = new URLSearchParams(await readBody(req, 16 * 1024));
+  const t = form.get('token') ?? '';
+  if (form.get('password') !== form.get('confirm')) return html(422, resetForm(t, 'The two passwords do not match.'));
+  try {
+    await accounts.resetPassword({ token: t, password: form.get('password') ?? '' });
+    return html(200, message('Password changed', 'Your new password is saved. Open Swoopsy and sign in with it.'));
+  } catch (err) {
+    if (!err.status) throw err;
+    return err.code === 'bad_token'
+      ? html(400, message('Link not valid', err.message, true))
+      : html(422, resetForm(t, err.message));
+  }
+}
 
-server.listen(PORT, () => {
-  console.log(`stash backend on :${PORT}`);
-  // Compress the big entry files now, not while the first visitor waits.
-  for (const f of ['index.html', 'main.dart.js', 'flutter_bootstrap.js', 'sqlite3.wasm']) loadFile(f).catch(() => {});
-  if (!process.env.ANTHROPIC_API_KEY) console.log('  ANTHROPIC_API_KEY not set — AI suggestions disabled');
-  if (!process.env.META_APP_TOKEN) console.log('  META_APP_TOKEN not set — Instagram uses Open Graph only');
-});
+export function createServer({ db = null, mail } = {}) {
+  const accounts = db ? new Accounts(db, mail && { mail }) : null;
+  const sync = db ? new Sync(db) : null;
+  const dbRoutes = db ? accountRoutes(accounts, sync) : {};
+
+  return http.createServer(async (req, res) => {
+    try {
+      const path = new URL(req.url, 'http://x').pathname;
+      // Browsers ask permission first; the web app runs on another origin.
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, CORS);
+        return res.end();
+      }
+      if (req.method === 'GET' && path === '/health') return send(res, 200, { ok: true, accounts: !!db });
+      if (path === '/auth/verify' && req.method === 'GET') return await emailLinkPage(req, res, path, accounts);
+      if (path === '/auth/reset' && (req.method === 'GET' || req.method === 'POST')) {
+        return await emailLinkPage(req, res, path, accounts);
+      }
+
+      if ((req.method === 'GET' || req.method === 'HEAD') && !path.startsWith('/v1/')) return serveStatic(path, req, res);
+
+      const key = `${req.method} ${path}`;
+      const route = dbRoutes[key];
+      const handler = routes[key];
+      if (!route && !handler) {
+        if (!db && (path.startsWith('/v1/auth/') || path.startsWith('/v1/sync/'))) {
+          return send(res, 503, { error: 'Accounts are not set up on this server yet.', code: 'accounts_off' });
+        }
+        return send(res, 404, { error: 'not found' });
+      }
+      if (APP_KEY && req.headers['x-app-key'] !== APP_KEY) return send(res, 401, { error: 'unauthorized' });
+
+      if (handler) {
+        if (rateLimited(clientIp(req))) return send(res, 429, { error: 'slow down' });
+        return send(res, 200, await handler(await readJson(req)));
+      }
+
+      const ctx = { req, user: null };
+      if (route.open) {
+        if (authLimited(`ip:${clientIp(req)}`)) {
+          return send(res, 429, { error: 'Too many tries. Wait a few minutes and try again.', code: 'rate_limited' });
+        }
+      } else {
+        ctx.user = await accounts.authenticate(bearer(req));
+        if (!ctx.user) return send(res, 401, { error: 'Please sign in again.', code: 'signed_out' });
+        if (route.sync && syncLimited(ctx.user.id)) return send(res, 429, { error: 'slow down', code: 'rate_limited' });
+      }
+      const body = req.method === 'GET' ? {} : await readJson(req, route.big ? 8 * 1024 * 1024 : 64 * 1024);
+      send(res, 200, await route.run(body, ctx));
+    } catch (err) {
+      if (!err.status) console.error(err);
+      send(res, err.status || 500, { error: err.status ? err.message : 'internal error', ...(err.code && { code: err.code }) });
+    }
+  });
+}
+
+async function main() {
+  const db = connect();
+  if (db) {
+    await db.migrate();
+    console.log('  accounts and sync: on (Postgres)');
+  } else {
+    console.log('  DATABASE_URL not set — accounts and sync disabled');
+  }
+  createServer({ db }).listen(PORT, () => {
+    console.log(`stash backend on :${PORT}`);
+    // Compress the big entry files now, not while the first visitor waits.
+    for (const f of ['index.html', 'main.dart.js', 'flutter_bootstrap.js', 'sqlite3.wasm']) loadFile(f).catch(() => {});
+    if (!process.env.ANTHROPIC_API_KEY) console.log('  ANTHROPIC_API_KEY not set — AI suggestions disabled');
+    if (!process.env.META_APP_TOKEN) console.log('  META_APP_TOKEN not set — Instagram uses Open Graph only');
+  });
+  if (!process.env.RESEND_API_KEY && db) console.log('  RESEND_API_KEY not set — account emails are printed to the log');
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main();

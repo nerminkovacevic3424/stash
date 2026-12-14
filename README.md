@@ -7,8 +7,7 @@ app/        Flutter app (Android + iOS)
   lib/share/            share sheet UI + logic (Android share activity)
   android/.../ShareActivity.kt   ACTION_SEND text/plain target
   ios/StashShare/       native Swift Share Extension sources
-backend/    Node service: metadata, redirect resolution, AI folder suggestion
-supabase/   schema for optional multi-device sync
+backend/    Node service: metadata, redirect resolution, AI folder suggestion, accounts and sync
 ```
 
 The same app also runs in a browser, served by the backend at its own address; see [WEB_PLAN.md](WEB_PLAN.md) for what differs on the web.
@@ -30,7 +29,7 @@ The same app also runs in a browser, served by the backend at its own address; s
 - **Coming back to saves**: reminders (local notifications; set from the share sheet or a post's details), a watched flag that is set when a post is opened from Swoopsy, a "To watch" view, and an Android home screen widget showing one unwatched post.
 - **More from the AI**: tags on every post, key points and a place pulled from long captions, search by meaning, and "Tidy up" (suggested folder merges, clearer names for vague folders like "Stuff", homes for Unsorted posts, and new folders for Unsorted posts that share a topic). Nothing in Tidy up changes until it is applied.
 - **Bulk and sharing**: long-press a post in a folder to select several and move, mark or delete them. "Send folder to someone" shares a folder as text; sharing or pasting that text into Swoopsy imports it as a folder. This is a copy, not a live shared folder, which would need accounts and a database.
-- **Sign-in (placeholder)**: sign in, create account and reset password pages, with account settings (name, password, sign out, delete account). It is local to the phone and has no server behind it: accounts are stored in the app's database with a salted password hash, and a built-in demo account always works (`demo@stash.app` / `stash-demo`, also behind the "Use demo account" button). It protects nothing and does not sync. To make it real, replace the method bodies in `app/lib/services/auth.dart` with calls to an identity service; the screens need no changes.
+- **Accounts and sync**: create an account, sign in, sign out, forgot password (emailed link), email confirmation, change password and delete account. Everything saved syncs between the phone, the web app and any other device on the same account. Accounts live on the Swoopsy backend in Postgres (see [Accounts and sync](#4-accounts-and-sync)). The app can also be used without an account; that library stays on the device and moves into the account on the first sign-in.
 - **First launch**: a three-screen walkthrough, shown once to people with an empty library.
 - **AI description**: the AI writes a one-sentence description of each post from its caption and cover image. Cards show it (marked with a sparkle) in place of the raw caption, and search covers it.
 - **Sorting by content**: the AI judges each folder by what is inside it (recent descriptions and its most common tags), not only by its name. When no existing folder matches a post's topic, it proposes a new folder and it is created on save; a proposed name that matches an existing folder under another spelling or a synonym (Recipe / Recipes, Gym / Workouts) files the post there instead. Posts saved before the AI could answer are sorted the next time the app is open and online, including into new folders.
@@ -54,6 +53,8 @@ npm start                # listens on :8787
 | `POST /v1/extract` | key points and a place from a caption |
 | `POST /v1/search` | posts matching a query by meaning |
 | `POST /v1/tidy` | suggested folder merges, renames, moves out of Unsorted and new folders for groups of Unsorted posts |
+| `POST /v1/auth/…` | accounts: `register`, `login`, `logout`, `me`, `profile`, `password`, `forgot`, `reset`, `verify`, `verify/resend`, `delete` (needs `DATABASE_URL`) |
+| `POST /v1/sync/pull`, `/v1/sync/push` | the signed-in account's folders and posts |
 
 ### Putting it online
 
@@ -62,9 +63,10 @@ A phone can only reach the backend if it runs somewhere public. The repo is set 
 With Railway:
 
 1. At <https://railway.com/new> choose **Deploy from GitHub repo** and pick this repository. Railway reads `railway.json` and builds the root `Dockerfile`.
-2. In the service's **Variables** tab add `ANTHROPIC_API_KEY` (and `META_APP_TOKEN`, `APP_KEY` if you use them). For cloud sync also add `SUPABASE_URL`, `SUPABASE_ANON_KEY` and, if `APP_KEY` is set, `STASH_APP_KEY` with the same value: the build bakes these into the web app.
-3. In **Settings → Networking** click **Generate Domain** to get the public `https://….up.railway.app` address. Opening it shows the web app.
-4. For the APK: in GitHub, **Settings → Secrets and variables → Actions → Variables**, set `STASH_BACKEND_URL` to that address. The next APK build uses it. On an existing install: **⋮ → Settings → Server**, paste the URL and tap **Save and test**.
+2. Add a database: in the project click **Create → Database → PostgreSQL**.
+3. In the Swoopsy service's **Variables** tab add `DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (accounts and sync), `RESEND_API_KEY` and `MAIL_FROM` (confirmation and reset emails, see [Accounts and sync](#4-accounts-and-sync)), `ANTHROPIC_API_KEY`, and `META_APP_TOKEN`, `APP_KEY` if you use them. If `APP_KEY` is set, also add `STASH_APP_KEY` with the same value: the build bakes it into the web app.
+4. In **Settings → Networking** click **Generate Domain** to get the public `https://….up.railway.app` address. Opening it shows the web app.
+5. For the APK: in GitHub, **Settings → Secrets and variables → Actions → Variables**, set `STASH_BACKEND_URL` to that address. The next APK build uses it. On an existing install: **⋮ → Settings → Server**, paste the URL and tap **Save and test**.
 
 Every push to `main` redeploys. The first build takes a few minutes because it compiles the web app; the "Server image" workflow runs the same build on each pull request.
 
@@ -117,13 +119,32 @@ The extension's sources are in `app/ios/StashShare/`, but the Xcode target has t
 
 Share extensions do not run in the debugger from `flutter run`; build once, then share from Safari or Instagram on the device.
 
-## 4. Optional: account and sync
+## 4. Accounts and sync
 
-1. Create a Supabase project and run `supabase/schema.sql` in the SQL editor.
-2. Build with `--dart-define=SUPABASE_URL=... --dart-define=SUPABASE_ANON_KEY=...`.
-3. In the app: **⋮ → Account and sync**.
+Accounts and the synced library live in the backend's own Postgres database. Without `DATABASE_URL` the backend runs as before and the app works without accounts.
 
-Local SQLite stays the source of truth. Sync is last-write-wins per row with tombstones for deletes. Learned suggestion rules stay on the device.
+| Variable | |
+|---|---|
+| `DATABASE_URL` | Postgres connection string. On Railway add a Postgres service and set this to `${{Postgres.DATABASE_URL}}`. Tables are created on start. |
+| `RESEND_API_KEY` | API key from <https://resend.com>, for confirmation and password reset emails. Without it the emails are printed to the server log. Railway blocks outgoing SMTP, so email goes over Resend's HTTP API. |
+| `MAIL_FROM` | Sender, e.g. `Swoopsy <hello@yourdomain.com>`, on a domain verified in Resend. |
+| `PUBLIC_URL` | The backend's public address, used in email links. On Railway it defaults to `https://$RAILWAY_PUBLIC_DOMAIN`. |
+| `AUTH_RATE_LIMIT` | Sign-in, sign-up and reset requests allowed per IP per 15 minutes (default 30). |
+
+How it works:
+
+- **Passwords** are hashed with scrypt. Sign-in returns a random session token; only its SHA-256 is stored, so a leaked database cannot be used to sign in. Sessions last 180 days from last use. Signing out ends the session on the server.
+- **Emails**: sign-up sends a confirmation link (48 hours). "Forgot password?" sends a reset link (1 hour, single use) that opens a small page on the backend (`/auth/reset`), so it works from any mail app. A reset or password change signs out the other devices.
+- **Delete account** asks for the password and removes the account and its whole library from the server and the device.
+- **Sync** (`POST /v1/sync/pull`, `POST /v1/sync/push`): local SQLite stays the source of truth. Every server write gets a sequence number; devices pull "everything after N", then push rows they changed. Conflicts are last-write-wins per row, deletes are tombstones. The app syncs after every change, on resume, when the network comes back and every 45 seconds while open. Learned suggestion rules stay on the device.
+- **First sign-in**: a library made without an account (or before accounts existed) is uploaded into the account. If a different account signs in on a device, that device's library is replaced by the new account's. Signing out removes the library from the device after a last sync; if something could not be uploaded yet, the app asks first.
+
+Tests for the accounts API need a Postgres database they can wipe:
+
+```bash
+cd backend && TEST_DATABASE_URL=postgres://localhost/swoopsy_test npm test
+cd app && SWOOPSY_TEST_BACKEND=http://localhost:8787 flutter test test/accounts_test.dart   # end to end, against a running backend
+```
 
 ## Tests
 

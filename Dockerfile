@@ -12,16 +12,12 @@ RUN git clone --depth 1 --branch stable https://github.com/flutter/flutter.git /
 ENV PATH="/opt/flutter/bin:$PATH"
 RUN flutter config --no-analytics --enable-web && flutter precache --web
 # Railway passes service variables with these names into the build.
-ARG SUPABASE_URL=""
-ARG SUPABASE_ANON_KEY=""
 ARG STASH_APP_KEY=""
 WORKDIR /src/app
 COPY app/pubspec.yaml app/pubspec.lock ./
 RUN flutter pub get
 COPY app/ ./
 RUN flutter build web --release \
-      --dart-define=SUPABASE_URL="$SUPABASE_URL" \
-      --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \
       --dart-define=STASH_APP_KEY="$STASH_APP_KEY" \
  # CanvasKit loads from Google's CDN, so its local copy is left out.
  && rm -rf build/web/canvaskit

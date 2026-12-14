@@ -20,7 +20,7 @@ class AccountScreen extends StatelessWidget {
     body: ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
       children: [
-        _AccountSection(auth: store.auth),
+        _AccountSection(store: store),
         const SizedBox(height: 16),
         if (!kIsWeb) ...const [
           _Card(icon: Icons.notifications_none_rounded, child: _NotificationsSection()),
@@ -180,10 +180,12 @@ class _NotificationsSectionState extends State<_NotificationsSection> with Widge
   }
 }
 
-/// Profile, password, sign out and delete account.
+/// Profile, sync status, password, sign out and delete account. A guest is
+/// offered an account instead.
 class _AccountSection extends StatelessWidget {
-  const _AccountSection({required this.auth});
-  final Auth auth;
+  const _AccountSection({required this.store});
+  final Store store;
+  Auth get auth => store.auth;
 
   void _snack(BuildContext context, String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -196,7 +198,12 @@ class _AccountSection extends StatelessWidget {
       initial: user.name,
       capitalization: TextCapitalization.words,
     );
-    if (name != null && name.trim().isNotEmpty) await auth.updateName(name);
+    if (name == null || name.trim().isEmpty) return;
+    try {
+      await auth.updateName(name);
+    } on AuthError catch (e) {
+      if (context.mounted) _snack(context, e.message);
+    }
   }
 
   Future<void> _changePassword(BuildContext context) async {
@@ -204,7 +211,16 @@ class _AccountSection extends StatelessWidget {
       context: context,
       builder: (_) => _PasswordDialog(auth: auth),
     );
-    if (changed == true && context.mounted) _snack(context, 'Password changed');
+    if (changed == true && context.mounted) _snack(context, 'Password changed. Your other devices are signed out.');
+  }
+
+  Future<void> _resendVerification(BuildContext context) async {
+    try {
+      await auth.resendVerification();
+      if (context.mounted) _snack(context, 'Sent. Check your inbox for the link.');
+    } on AuthError catch (e) {
+      if (context.mounted) _snack(context, e.message);
+    }
   }
 
   Future<void> _signOut(BuildContext context) async {
@@ -212,30 +228,41 @@ class _AccountSection extends StatelessWidget {
       context,
       icon: Icons.logout_rounded,
       title: 'Sign out?',
-      message: 'Your saved posts stay on this phone and are here when you sign back in.',
+      message: 'Your saves stay in your account and come back when you sign in again, here or on the web.',
       confirmLabel: 'Sign out',
     );
     if (ok != true || !context.mounted) return;
-    // Back to the root first; signing out swaps it for the sign-in screen.
-    Navigator.of(context).popUntil((r) => r.isFirst);
-    await auth.signOut();
+    if (!await store.signOut()) {
+      if (!context.mounted) return;
+      final force = await confirm(
+        context,
+        icon: Icons.cloud_off_rounded,
+        title: 'Some saves have not synced',
+        message:
+            'A few recent changes have not reached your account yet, probably because you are offline. '
+            'If you sign out now they are lost. Connect to the internet and try again to keep them.',
+        confirmLabel: 'Sign out anyway',
+        destructive: true,
+      );
+      if (force != true || !context.mounted) return;
+      await store.signOut(force: true);
+    }
+    // Back to the root, which is now the sign-in screen.
+    if (context.mounted) Navigator.of(context).popUntil((r) => r.isFirst);
   }
 
   Future<void> _delete(BuildContext context, AuthUser user) async {
-    final ok = await confirm(
-      context,
-      icon: Icons.person_remove_outlined,
-      title: user.isDemo ? 'Leave the demo account?' : 'Delete your account?',
-      message: user.isDemo
-          ? 'The demo account cannot be deleted, so this signs you out. Your saved posts stay on this phone.'
-          : 'The account ${user.email} is removed from this phone and cannot be recovered. '
-                'Your saved posts are not deleted.',
-      confirmLabel: user.isDemo ? 'Sign out' : 'Delete account',
-      destructive: !user.isDemo,
+    final password = await showDialog<String>(
+      context: context,
+      builder: (_) => _DeleteDialog(email: user.email),
     );
-    if (ok != true || !context.mounted) return;
-    Navigator.of(context).popUntil((r) => r.isFirst);
-    await auth.deleteAccount();
+    if (password == null || !context.mounted) return;
+    try {
+      await store.deleteAccount(password);
+      if (context.mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+    } on AuthError catch (e) {
+      if (context.mounted) _snack(context, e.message);
+    }
   }
 
   @override
@@ -246,6 +273,39 @@ class _AccountSection extends StatelessWidget {
       final scheme = theme.colorScheme;
       final user = auth.user;
       if (user == null) return const SizedBox.shrink();
+      final muted = theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant, height: 1.4);
+
+      if (user.isGuest) {
+        return _Card(
+          icon: Icons.person_outline_rounded,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('No account yet', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 8),
+              Text(
+                'Your saves are only on this device. Create a free account to see them on the web and '
+                'your other devices, and to keep them if you lose this one. Everything here moves into the account.',
+                style: muted,
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: () =>
+                    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => SignUpScreen(auth: auth))),
+                child: const Text('Create an account'),
+              ),
+              const SizedBox(height: 8),
+              FilledButton.tonal(
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute<void>(builder: (_) => SignInScreen(auth: auth, fromSettings: true)),
+                ),
+                child: const Text('I have an account'),
+              ),
+            ],
+          ),
+        );
+      }
 
       Widget row(IconData icon, String label, VoidCallback onTap, {Color? color, String? value}) => ListTile(
         contentPadding: const EdgeInsets.symmetric(horizontal: 20),
@@ -297,16 +357,37 @@ class _AccountSection extends StatelessWidget {
                 ],
               ),
             ),
-            if (user.isDemo)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                child: Text(
-                  'You are on the demo account. Accounts are kept on this phone for now and do not sync.',
-                  style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant, height: 1.4),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Row(
+                children: [
+                  Icon(Icons.cloud_done_outlined, size: 18, color: scheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text('Your saves sync with the web app and your other devices.', style: muted)),
+                ],
+              ),
+            ),
+            if (!user.emailVerified)
+              Container(
+                margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+                decoration: BoxDecoration(color: scheme.surfaceContainerHigh, borderRadius: BorderRadius.circular(16)),
+                child: Row(
+                  children: [
+                    Icon(Icons.mark_email_unread_outlined, size: 20, color: scheme.primary),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Confirm your email with the link we sent, so you can reset your password if you forget it.',
+                        style: theme.textTheme.bodySmall?.copyWith(height: 1.4),
+                      ),
+                    ),
+                    TextButton(onPressed: () => _resendVerification(context), child: const Text('Resend')),
+                  ],
                 ),
               ),
             row(Icons.badge_outlined, 'Name', () => _editName(context, user), value: user.name),
-            if (!user.isDemo) row(Icons.lock_outline_rounded, 'Change password', () => _changePassword(context)),
+            row(Icons.lock_outline_rounded, 'Change password', () => _changePassword(context)),
             row(Icons.logout_rounded, 'Sign out', () => _signOut(context)),
             row(Icons.delete_outline_rounded, 'Delete account', () => _delete(context, user), color: scheme.error),
           ],
@@ -314,6 +395,58 @@ class _AccountSection extends StatelessWidget {
       );
     },
   );
+}
+
+/// Asks for the password before deleting the account for good.
+class _DeleteDialog extends StatefulWidget {
+  const _DeleteDialog({required this.email});
+  final String email;
+
+  @override
+  State<_DeleteDialog> createState() => _DeleteDialogState();
+}
+
+class _DeleteDialogState extends State<_DeleteDialog> {
+  final _password = TextEditingController();
+
+  @override
+  void dispose() {
+    _password.dispose();
+    super.dispose();
+  }
+
+  void _ok() {
+    if (_password.text.isNotEmpty) Navigator.pop(context, _password.text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return AlertDialog(
+      icon: Icon(Icons.person_remove_outlined, color: scheme.error),
+      title: const Text('Delete your account?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'This deletes ${widget.email} and every saved post and folder in it, on all your devices and the web. '
+            'It cannot be undone.',
+          ),
+          const SizedBox(height: 16),
+          PasswordField(controller: _password, hint: 'Your password', onSubmitted: _ok),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        TextButton(
+          onPressed: _ok,
+          style: TextButton.styleFrom(foregroundColor: scheme.error),
+          child: const Text('Delete account'),
+        ),
+      ],
+    );
+  }
 }
 
 class _PasswordDialog extends StatefulWidget {

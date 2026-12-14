@@ -14,10 +14,6 @@ class Config {
 
   static const appKey = String.fromEnvironment('STASH_APP_KEY');
 
-  static const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
-  static const supabaseKey = String.fromEnvironment('SUPABASE_ANON_KEY');
-  static bool get syncConfigured => supabaseUrl.isNotEmpty && supabaseKey.isNotEmpty;
-
   /// Must match the App Group on both iOS targets and `appGroupId` in
   /// ios/StashShare/SharedStore.swift.
   static const appGroupId = 'group.com.example.stash';
