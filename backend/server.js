@@ -15,6 +15,7 @@ import { Hub } from './lib/hub.js';
 import { Social } from './lib/social.js';
 import { Sharing } from './lib/sharing.js';
 import { Chat } from './lib/chat.js';
+import { Push } from './lib/push.js';
 import { message, resetForm } from './lib/pages.js';
 
 const PORT = Number(process.env.PORT || 8787);
@@ -215,7 +216,7 @@ const routes = {
 const bearer = (req) => /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization ?? ''))?.[1];
 
 /** Routes that need a database. `user` is set for every route not marked open. */
-function accountRoutes(accounts, sync, { social, sharing, chat }) {
+function accountRoutes(accounts, sync, { social, sharing, chat, push }) {
   const ua = (ctx) => ctx.req.headers['user-agent'];
   return {
     // Open: rate limited per IP.
@@ -252,6 +253,9 @@ function accountRoutes(accounts, sync, { social, sharing, chat }) {
     'POST /v1/friends/request': { lookup: true, run: (b, { user }) => social.request(user, b) },
     'POST /v1/friends/respond': { social: true, run: (b, { user }) => social.respond(user, b) },
     'POST /v1/friends/remove': { social: true, run: (b, { user }) => social.remove(user, b) },
+    'GET /v1/friends/blocked': { social: true, run: (b, { user }) => social.blockedList(user) },
+    'POST /v1/friends/block': { social: true, run: (b, { user }) => social.block(user, b) },
+    'POST /v1/friends/unblock': { social: true, run: (b, { user }) => social.unblock(user, b) },
 
     // Shared folders.
     'GET /v1/share/folders': { social: true, run: (b, { user }) => sharing.list(user) },
@@ -261,6 +265,14 @@ function accountRoutes(accounts, sync, { social, sharing, chat }) {
     'POST /v1/share/add': { social: true, run: (b, { user }) => sharing.add(user, b) },
     'POST /v1/share/remove': { social: true, run: (b, { user }) => sharing.remove(user, b) },
     'POST /v1/share/leave': { social: true, run: (b, { user }) => sharing.leave(user, b) },
+    'POST /v1/share/public': { social: true, run: (b, { user }) => sharing.setPublic(user, b) },
+    'POST /v1/explore': { social: true, run: (b, { user }) => sharing.explore(user, b) },
+    'POST /v1/explore/follow': { social: true, run: (b, { user }) => sharing.follow(user, b) },
+    'POST /v1/explore/unfollow': { social: true, run: (b, { user }) => sharing.unfollow(user, b) },
+
+    // Phone notifications.
+    'POST /v1/push/register': { social: true, run: (b, { user }) => push.register(user, b) },
+    'POST /v1/push/unregister': { social: true, run: (b, { user }) => push.unregister(user, b) },
 
     // Chat.
     'GET /v1/chat/conversations': { social: true, run: (b, { user }) => chat.conversations(user) },
@@ -314,14 +326,16 @@ async function emailLinkPage(req, res, path, accounts) {
   }
 }
 
-export function createServer({ db = null, mail } = {}) {
+export function createServer({ db = null, mail, push: pushOptions } = {}) {
   const accounts = db ? new Accounts(db, mail && { mail }) : null;
   const sync = db ? new Sync(db) : null;
   const hub = new Hub();
   const social = db ? new Social(db, hub) : null;
   const sharing = db ? new Sharing(db, hub, social) : null;
   const chat = db ? new Chat(db, hub, social, sharing) : null;
-  const dbRoutes = db ? accountRoutes(accounts, sync, { social, sharing, chat }) : {};
+  const push = db ? new Push(db, pushOptions) : null;
+  if (social) social.push = push;
+  const dbRoutes = db ? accountRoutes(accounts, sync, { social, sharing, chat, push }) : {};
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -405,6 +419,7 @@ async function main() {
     for (const f of ['index.html', 'main.dart.js', 'flutter_bootstrap.js', 'sqlite3.wasm']) loadFile(f).catch(() => {});
     if (!process.env.ANTHROPIC_API_KEY) console.log('  ANTHROPIC_API_KEY not set — AI suggestions disabled');
     if (!process.env.META_APP_TOKEN) console.log('  META_APP_TOKEN not set — Instagram uses Open Graph only');
+    if (!process.env.FIREBASE_SERVICE_ACCOUNT) console.log('  FIREBASE_SERVICE_ACCOUNT not set — no phone notifications');
   });
   if (!process.env.RESEND_API_KEY && db) console.log('  RESEND_API_KEY not set — account emails are printed to the log');
 }

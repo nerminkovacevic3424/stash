@@ -149,6 +149,42 @@ create table if not exists messages (
 );
 create index if not exists messages_conversation on messages (conversation_id, id);
 create unique index if not exists messages_client on messages (sender_id, client_id);
+
+-- People you blocked: they cannot find you, send requests or see your public folders.
+create table if not exists blocks (
+  user_id uuid not null references users(id) on delete cascade,
+  blocked_id uuid not null references users(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (user_id, blocked_id)
+);
+create index if not exists blocks_blocked on blocks (blocked_id);
+
+-- Folders their owners made public: listed in Explore, readable by anyone signed in.
+create table if not exists public_folders (
+  owner_id uuid not null references users(id) on delete cascade,
+  folder_id text not null,
+  published_at timestamptz not null default now(),
+  primary key (owner_id, folder_id)
+);
+create index if not exists public_folders_new on public_folders (published_at desc);
+
+create table if not exists folder_follows (
+  owner_id uuid not null references users(id) on delete cascade,
+  folder_id text not null,
+  follower_id uuid not null references users(id) on delete cascade,
+  followed_at timestamptz not null default now(),
+  primary key (owner_id, folder_id, follower_id)
+);
+create index if not exists folder_follows_follower on folder_follows (follower_id);
+
+-- Phones that get push notifications (Firebase Cloud Messaging).
+create table if not exists push_tokens (
+  token text primary key,
+  user_id uuid not null references users(id) on delete cascade,
+  platform text not null default 'android',
+  updated_at timestamptz not null default now()
+);
+create index if not exists push_tokens_user on push_tokens (user_id);
 `;
 
 /**

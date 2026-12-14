@@ -15,7 +15,7 @@ before(async () => {
   if (skip) return;
   db = connect(url);
   await db.query(
-    'drop table if exists messages, conversation_members, conversations, folder_members, friendships, posts, folders, email_tokens, sessions, users cascade; drop sequence if exists sync_seq, messages_id_seq',
+    'drop table if exists push_tokens, folder_follows, public_folders, blocks, messages, conversation_members, conversations, folder_members, friendships, posts, folders, email_tokens, sessions, users cascade; drop sequence if exists sync_seq, messages_id_seq',
   );
   await db.migrate();
   await db.migrate(); // running it twice must be safe

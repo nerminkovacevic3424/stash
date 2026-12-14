@@ -232,8 +232,30 @@ export class Chat {
     const { message: msg, fresh } = await this.db.tx((c) =>
       this.#post(c, id, user.id, { kind: att ? att.type : 'text', text: body, attachment: att, clientId: cid }),
     );
-    if (fresh) await this.#announce(id, msg);
+    if (fresh) {
+      await this.#announce(id, msg);
+      await this.#notify(conv, user, body, att);
+    }
     return { message: msg };
+  }
+
+  /** Phone notification for everyone else in the chat, except people who blocked the sender. */
+  async #notify(conv, sender, body, att) {
+    if (!this.social.push?.enabled) return;
+    const { rows } = await this.db.query(
+      `select cm.user_id from conversation_members cm
+       where cm.conversation_id = $1 and cm.user_id != $2
+         and not exists (select 1 from blocks b where b.user_id = cm.user_id and b.blocked_id = $2)`,
+      [conv.id, sender.id],
+    );
+    if (!rows.length) return;
+    const name = displayName(sender);
+    const what = att ? (att.type === 'post' ? 'Sent a post' : `Sent a folder: ${att.name}`) : body;
+    const data = { type: 'message', conversationId: conv.id };
+    this.social.push.notify(
+      rows.map((r) => r.user_id),
+      conv.kind === 'group' ? { title: conv.title || 'Group chat', body: `${name}: ${what}`, data } : { title: name, body: what, data },
+    );
   }
 
   async read(user, { conversationId, messageId }) {

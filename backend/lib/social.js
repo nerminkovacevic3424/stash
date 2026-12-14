@@ -21,6 +21,7 @@ export function userId(v) {
   return v.toLowerCase();
 }
 
+export const displayName = (u) => u.name || (u.username ? `@${u.username}` : 'Someone');
 const likeEscape = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 const newInviteCode = `substr(md5(random()::text || clock_timestamp()::text), 1, 12)`;
 export const MAX_PENDING = 200;
@@ -30,6 +31,53 @@ export class Social {
   constructor(db, hub) {
     this.db = db;
     this.hub = hub;
+    /** Set by the server: phone notifications (lib/push.js). */
+    this.push = null;
+  }
+
+  /** True when either of the two blocked the other. */
+  async blocked(a, b, client = this.db) {
+    const { rows } = await client.query(
+      `select 1 from blocks where (user_id = $1 and blocked_id = $2) or (user_id = $2 and blocked_id = $1) limit 1`,
+      [a, b],
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * Blocks someone: ends the friendship and any request, stops sharing folders
+   * and following public folders both ways. They can no longer find you,
+   * ask to be friends or see your public folders. They are not told.
+   */
+  async block(user, { userId: id }) {
+    const other = userId(id);
+    if (other === user.id) throw fail(422, 'That is you', 'self');
+    const { rows } = await this.db.query(`select 1 from users where id = $1`, [other]);
+    if (!rows.length) throw fail(404, 'That person was not found', 'not_found');
+    await this.db.tx(async (c) => {
+      await c.query(`insert into blocks (user_id, blocked_id) values ($1, $2) on conflict do nothing`, [user.id, other]);
+      await c.query(`delete from friendships where (user_id = $1 and other_id = $2) or (user_id = $2 and other_id = $1)`, [user.id, other]);
+      await c.query(`delete from folder_members where (owner_id = $1 and member_id = $2) or (owner_id = $2 and member_id = $1)`, [user.id, other]);
+      await c.query(`delete from folder_follows where (owner_id = $1 and follower_id = $2) or (owner_id = $2 and follower_id = $1)`, [user.id, other]);
+    });
+    this.hub.send([user.id, other], 'friends');
+    this.hub.send([user.id, other], 'shared');
+    return { ok: true };
+  }
+
+  async unblock(user, { userId: id }) {
+    await this.db.query(`delete from blocks where user_id = $1 and blocked_id = $2`, [user.id, userId(id)]);
+    this.hub.send([user.id], 'friends');
+    return { ok: true };
+  }
+
+  /** People you blocked. */
+  async blockedList(user) {
+    const { rows } = await this.db.query(
+      `select u.id, u.name, u.username from blocks b join users u on u.id = b.blocked_id where b.user_id = $1 order by b.created_at desc`,
+      [user.id],
+    );
+    return { blocked: rows.map((r) => person(r)) };
   }
 
   async setUsername(user, { username }) {
@@ -78,7 +126,7 @@ export class Social {
       ({ rows } = await this.db.query(
         `select u.id, u.name, u.username, f.state from users u
          left join friendships f on f.user_id = $1 and f.other_id = u.id
-         where u.email = $2 and u.id != $1`,
+         where u.email = $2 and u.id != $1 and not exists (select 1 from blocks b where (b.user_id = $1 and b.blocked_id = u.id) or (b.user_id = u.id and b.blocked_id = $1))`,
         [user.id, normalizeEmail(q)],
       ));
     } else {
@@ -88,7 +136,8 @@ export class Social {
       ({ rows } = await this.db.query(
         `select u.id, u.name, u.username, f.state from users u
          left join friendships f on f.user_id = $1 and f.other_id = u.id
-         where u.id != $1 and (u.username like $2 || '%' or lower(u.name) like $2 || '%' or lower(u.name) like '% ' || $2 || '%')
+         where u.id != $1 and not exists (select 1 from blocks b where (b.user_id = $1 and b.blocked_id = u.id) or (b.user_id = u.id and b.blocked_id = $1))
+           and (u.username like $2 || '%' or lower(u.name) like $2 || '%' or lower(u.name) like '% ' || $2 || '%')
          order by (u.username = $3) desc, (f.state = 'friends') desc nulls last, u.username nulls last, u.name
          limit 20`,
         [user.id, like, term],
@@ -114,6 +163,8 @@ export class Social {
     else ({ rows } = await this.db.query(`select id from users where id = $1`, [userId(id)]));
     if (!rows.length) throw fail(404, code ? 'This invite link does not work any more.' : 'That person was not found', 'not_found');
     if (rows[0].id === user.id) throw fail(422, 'That is you', 'self');
+    // Blocked either way: look exactly like someone who does not exist.
+    if (await this.blocked(user.id, rows[0].id)) throw fail(404, code ? 'This invite link does not work any more.' : 'That person was not found', 'not_found');
     return rows[0].id;
   }
 
@@ -137,6 +188,8 @@ export class Social {
       return 'outgoing';
     });
     this.hub.send([user.id, other], 'friends');
+    if (state === 'outgoing') this.push?.notify([other], { title: 'Friend request', body: `${displayName(user)} wants to be friends`, data: { type: 'friends' } });
+    if (state === 'friends') this.push?.notify([other], { title: 'New friend', body: `${displayName(user)} accepted your friend request`, data: { type: 'friends' } });
     return { state, userId: other };
   }
 
@@ -153,6 +206,7 @@ export class Social {
       await this.#unlink(user.id, other);
     }
     this.hub.send([user.id, other], 'friends');
+    if (accept) this.push?.notify([other], { title: 'New friend', body: `${displayName(user)} accepted your friend request`, data: { type: 'friends' } });
     return { state: accept ? 'friends' : 'none' };
   }
 

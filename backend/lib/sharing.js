@@ -45,8 +45,98 @@ export class Sharing {
       `select role from folder_members where owner_id = $1 and folder_id = $2 and member_id = $3`,
       [ownerId, id, user.id],
     );
-    if (!rows.length) throw fail(404, 'This folder is not shared with you any more', 'not_found');
-    return { folder, role: rows[0].role };
+    if (rows.length) return { folder, role: rows[0].role };
+    if ((await this.#isPublic(ownerId, id)) && !(await this.social.blocked(user.id, ownerId))) return { folder, role: 'public' };
+    throw fail(404, 'This folder is not shared with you any more', 'not_found');
+  }
+
+  async #isPublic(ownerId, id) {
+    const { rows } = await this.db.query(`select 1 from public_folders where owner_id = $1 and folder_id = $2`, [ownerId, id]);
+    return rows.length > 0;
+  }
+
+  /** Makes a folder of yours public (listed in Explore) or private again. Going private drops its followers. */
+  async setPublic(user, { folderId: f, public: on }) {
+    const id = folderId(f);
+    await this.#folder(user.id, id);
+    let followers = [];
+    if (on) {
+      await this.db.query(`insert into public_folders (owner_id, folder_id) values ($1, $2) on conflict do nothing`, [user.id, id]);
+    } else {
+      const { rows } = await this.db.query(`delete from folder_follows where owner_id = $1 and folder_id = $2 returning follower_id`, [user.id, id]);
+      followers = rows.map((r) => r.follower_id);
+      await this.db.query(`delete from public_folders where owner_id = $1 and folder_id = $2`, [user.id, id]);
+    }
+    this.hub.send([user.id, ...followers], 'shared', { ownerId: user.id, folderId: id });
+    return { public: !!on };
+  }
+
+  /**
+   * Public folders from everyone, except your own and people blocked either
+   * way. sort: 'new' (recently published or changed) or 'popular' (followers).
+   */
+  async explore(user, { sort, query, offset }) {
+    const skip = Math.max(0, Math.min(Number(offset) || 0, 1000));
+    const q = String(query ?? '').trim().toLowerCase().slice(0, 60);
+    const order = sort === 'popular' ? 'followers desc, changed_at desc nulls last' : 'coalesce(changed_at, extract(epoch from pf.published_at) * 1000) desc';
+    const { rows } = await this.db.query(
+      `select * from (
+         select f.id, f.name, f.emoji, f.color, pf.published_at,
+                u.id as owner_id, u.name as owner_name, u.username as owner_username,
+                (select count(*)::int from posts p where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted) as count,
+                (select max(p.updated_at) from posts p where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted) as changed_at,
+                (select count(*)::int from folder_follows ff where ff.owner_id = pf.owner_id and ff.folder_id = pf.folder_id) as followers,
+                exists (select 1 from folder_follows ff where ff.owner_id = pf.owner_id and ff.folder_id = pf.folder_id and ff.follower_id = $1) as following,
+                array(select p.thumbnail_url from posts p
+                      where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted and p.thumbnail_url is not null
+                      order by p.created_at desc limit 4) as covers
+         from public_folders pf
+         join folders f on f.user_id = pf.owner_id and f.id = pf.folder_id and not f.deleted
+         join users u on u.id = pf.owner_id
+         where pf.owner_id != $1
+           and not exists (select 1 from blocks b where (b.user_id = $1 and b.blocked_id = pf.owner_id) or (b.user_id = pf.owner_id and b.blocked_id = $1))
+           and ($3 = '' or lower(f.name) like '%' || $3 || '%' or lower(u.name) like '%' || $3 || '%' or u.username like $3 || '%')
+       ) pf
+       where count > 0
+       order by ${order}
+       limit 30 offset $2`,
+      [user.id, skip, q.replace(/[\\%_]/g, (c) => `\\${c}`)],
+    );
+    return {
+      folders: rows.map((r) => ({
+        ownerId: r.owner_id,
+        folderId: r.id,
+        name: r.name,
+        emoji: r.emoji,
+        color: r.color,
+        owner: person(r, 'owner_'),
+        count: r.count,
+        followers: r.followers,
+        following: r.following,
+        covers: r.covers ?? [],
+        changedAt: r.changed_at,
+      })),
+      more: rows.length === 30,
+    };
+  }
+
+  async follow(user, { ownerId: o, folderId: f }) {
+    const ownerId = userId(o);
+    const id = folderId(f);
+    if (ownerId === user.id) throw fail(422, 'That is your own folder', 'self');
+    const { role } = await this.role(user, ownerId, id);
+    if (role !== 'public' && role !== 'follower') throw fail(422, 'This folder is already shared with you', 'already_member');
+    await this.db.query(`insert into folder_follows (owner_id, folder_id, follower_id) values ($1, $2, $3) on conflict do nothing`, [ownerId, id, user.id]);
+    this.hub.send([user.id, ownerId], 'shared', { ownerId, folderId: id });
+    return { following: true };
+  }
+
+  async unfollow(user, { ownerId: o, folderId: f }) {
+    const ownerId = userId(o);
+    const id = folderId(f);
+    await this.db.query(`delete from folder_follows where owner_id = $1 and folder_id = $2 and follower_id = $3`, [ownerId, id, user.id]);
+    this.hub.send([user.id, ownerId], 'shared', { ownerId, folderId: id });
+    return { following: false };
   }
 
   async #members(ownerId, id) {
@@ -97,10 +187,17 @@ export class Sharing {
               array(select p.thumbnail_url from posts p
                     where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted and p.thumbnail_url is not null
                     order by p.created_at desc limit 4) as covers
-       from folder_members m
+       from (
+         select owner_id, folder_id, role, added_at from folder_members where member_id = $1
+         union all
+         -- Public folders you follow (unless a friend also shared them with you).
+         select ff.owner_id, ff.folder_id, 'follower', ff.followed_at from folder_follows ff
+         join public_folders pf on pf.owner_id = ff.owner_id and pf.folder_id = ff.folder_id
+         where ff.follower_id = $1
+           and not exists (select 1 from folder_members x where x.owner_id = ff.owner_id and x.folder_id = ff.folder_id and x.member_id = $1)
+       ) m
        join folders f on f.user_id = m.owner_id and f.id = m.folder_id and not f.deleted
        join users u on u.id = m.owner_id
-       where m.member_id = $1
        order by changed_at desc nulls last, m.added_at desc`,
       [user.id],
     );
@@ -124,6 +221,13 @@ export class Sharing {
         changedAt: r.changed_at,
       })),
       mine: Object.fromEntries(mine.rows.map((r) => [r.folder_id, r.members])),
+      // Your public folders, with how many people follow each.
+      public: Object.fromEntries((await this.db.query(
+        `select pf.folder_id, (select count(*)::int from folder_follows ff where ff.owner_id = pf.owner_id and ff.folder_id = pf.folder_id) as followers
+         from public_folders pf join folders f on f.user_id = pf.owner_id and f.id = pf.folder_id and not f.deleted
+         where pf.owner_id = $1`,
+        [user.id],
+      )).rows.map((r) => [r.folder_id, r.followers])),
     };
   }
 
@@ -150,6 +254,11 @@ export class Sharing {
         color: folder.color,
         role,
         owner: person(folder, 'owner_'),
+        public: await this.#isPublic(ownerId, id),
+        following: (await this.db.query(
+          `select 1 from folder_follows where owner_id = $1 and folder_id = $2 and follower_id = $3`,
+          [ownerId, id, user.id],
+        )).rows.length > 0,
       },
       members: role === 'owner' || role === 'editor' ? await this.#members(ownerId, id) : [],
       posts: rows.map(({ by_id, by_name, by_username, ...p }) => ({ ...p, addedBy: person({ id: by_id, name: by_name, username: by_username }) })),
@@ -169,7 +278,7 @@ export class Sharing {
     const ownerId = userId(o);
     const id = folderId(f);
     const { role } = await this.role(user, ownerId, id);
-    if (role === 'viewer') throw fail(403, 'You can look at this folder but not change it', 'read_only');
+    if (role !== 'owner' && role !== 'editor') throw fail(403, 'You can look at this folder but not change it', 'read_only');
     const url = text(post?.url, 4000);
     if (!url) throw fail(422, 'missing link', 'bad_post');
     const result = await this.#asOwner(ownerId, async (c) => {
@@ -204,7 +313,7 @@ export class Sharing {
     const ownerId = userId(o);
     const id = folderId(f);
     const { role } = await this.role(user, ownerId, id);
-    if (role === 'viewer') throw fail(403, 'You can look at this folder but not change it', 'read_only');
+    if (role !== 'owner' && role !== 'editor') throw fail(403, 'You can look at this folder but not change it', 'read_only');
     const { rowCount } = await this.#asOwner(ownerId, (c) =>
       c.query(
         `update posts set deleted = true, updated_at = greatest(updated_at + 1, $4), seq = nextval('sync_seq')
@@ -233,7 +342,10 @@ export class Sharing {
   async changed(ownerId, folderIds = null, { fromOwnerDevice = false } = {}) {
     if (!fromOwnerDevice) this.hub.send([ownerId], 'sync');
     const { rows } = await this.db.query(
-      `select distinct member_id, folder_id from folder_members where owner_id = $1 ${folderIds ? 'and folder_id = any($2)' : ''}`,
+      `select distinct member_id, folder_id from (
+         select member_id, folder_id from folder_members where owner_id = $1
+         union all select follower_id, folder_id from folder_follows where owner_id = $1
+       ) x ${folderIds ? 'where folder_id = any($2)' : ''}`,
       folderIds ? [ownerId, folderIds] : [ownerId],
     );
     const byFolder = new Map();
