@@ -606,6 +606,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     const PopupMenuItem(value: 'leave', child: Text('Leave group')),
                   ],
                 ),
+              if (c != null && !c.isGroup && others.isNotEmpty)
+                PopupMenuButton<String>(
+                  onSelected: (_) => blockFlow(context, store, others.first),
+                  itemBuilder: (_) => [PopupMenuItem(value: 'block', child: Text('Block ${others.first.displayName}'))],
+                ),
             ],
           ),
           body: Column(

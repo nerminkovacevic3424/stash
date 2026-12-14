@@ -14,6 +14,8 @@ import 'ui/auth_screens.dart';
 import 'ui/home_screen.dart';
 import 'ui/onboarding_screen.dart';
 import 'ui/post_details.dart';
+import 'ui/social/chats_screen.dart';
+import 'ui/social/friends_screen.dart';
 import 'ui/theme.dart';
 import 'ui/wide_shell.dart';
 
@@ -69,6 +71,8 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     store.auth.addListener(_onAuthChanged);
     store.startSocial();
+    store.push.onOpen = _openFromNotification;
+    unawaited(store.push.start());
     _wakeAndWork();
     _connectivity = Connectivity().onConnectivityChanged.listen((results) {
       if (results.any((r) => r != ConnectivityResult.none)) unawaited(store.background());
@@ -113,6 +117,21 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
       await store.repo.setKv(_askedNotificationsKey, '1');
       final context = _navigator.currentContext;
       if (context != null && context.mounted) await Reminders.ensurePermission(context);
+    });
+  }
+
+  /// A chat notification was tapped: open that chat (or Friends for requests).
+  void _openFromNotification(String? conversationId) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final nav = _navigator.currentState;
+      if (nav == null || !store.auth.hasAccount) return;
+      nav.push(
+        MaterialPageRoute<void>(
+          builder: (_) => conversationId == null
+              ? FriendsScreen(store: store)
+              : ConversationScreen(store: store, conversationId: conversationId),
+        ),
+      );
     });
   }
 

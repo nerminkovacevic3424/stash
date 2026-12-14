@@ -193,6 +193,23 @@ class SharedPost {
   DateTime get createdAt => DateTime.fromMillisecondsSinceEpoch(int.tryParse('${json['created_at']}') ?? 0);
 }
 
+/// A public folder in Explore.
+class ExploreFolder {
+  ExploreFolder(this.json);
+  final Map<String, dynamic> json;
+  String get ownerId => json['ownerId'] as String;
+  String get folderId => json['folderId'] as String;
+  String get name => json['name'] as String;
+  String get emoji => json['emoji'] as String? ?? '📁';
+  int get color => (json['color'] as num?)?.toInt() ?? 0;
+  Person get owner => Person.fromJson(json['owner'] as Map<String, dynamic>);
+  int get count => (json['count'] as num?)?.toInt() ?? 0;
+  int get followers => (json['followers'] as num?)?.toInt() ?? 0;
+  bool get following => json['following'] == true;
+  bool get shared => json['shared'] == true;
+  List<String> get covers => [for (final c in (json['covers'] as List? ?? const [])) c as String];
+}
+
 class SharedFolderView {
   SharedFolderView(Map<String, dynamic> j)
     : folder = j['folder'] as Map<String, dynamic>,
@@ -202,6 +219,8 @@ class SharedFolderView {
   final List<Person> members;
   final List<SharedPost> posts;
   String get role => folder['role'] as String;
+  bool get isPublic => folder['public'] == true;
+  bool get following => folder['following'] == true;
   String get name => folder['name'] as String;
   String get emoji => folder['emoji'] as String? ?? '📁';
   int get color => (folder['color'] as num?)?.toInt() ?? 0;
@@ -243,6 +262,10 @@ class Social extends ChangeNotifier {
 
   /// How many people each of your folders is shared with.
   Map<String, int> sharedByMe = const {};
+
+  /// Your public folders and how many people follow each.
+  Map<String, int> publicMine = const {};
+  List<Person> blocked = const [];
   bool loaded = false;
   bool live = false;
 
@@ -309,6 +332,9 @@ class Social extends ChangeNotifier {
     final j = await call('/v1/share/folders', get: true);
     shared = [for (final s in (j['shared'] as List)) SharedFolder(s as Map<String, dynamic>)];
     sharedByMe = {for (final e in (j['mine'] as Map<String, dynamic>).entries) e.key: (e.value as num).toInt()};
+    publicMine = {
+      for (final e in ((j['public'] as Map<String, dynamic>?) ?? const {}).entries) e.key: (e.value as num).toInt(),
+    };
     notifyListeners();
   }
 
@@ -378,6 +404,38 @@ class Social extends ChangeNotifier {
   Future<void> leaveShared(String ownerId, String folderId) async {
     await call('/v1/share/leave', body: {'ownerId': ownerId, 'folderId': folderId});
     await refreshShared();
+  }
+
+  // Public folders and Explore.
+  Future<void> setPublic(String folderId, bool on) async {
+    await call('/v1/share/public', body: {'folderId': folderId, 'public': on});
+    await refreshShared();
+  }
+
+  Future<(List<ExploreFolder>, bool)> explore({String sort = 'new', String query = '', int offset = 0}) async {
+    final j = await call('/v1/explore', body: {'sort': sort, 'query': query, 'offset': offset});
+    return ([for (final f in (j['folders'] as List)) ExploreFolder(f as Map<String, dynamic>)], j['more'] == true);
+  }
+
+  Future<void> follow(String ownerId, String folderId, bool on) async {
+    await call(on ? '/v1/explore/follow' : '/v1/explore/unfollow', body: {'ownerId': ownerId, 'folderId': folderId});
+    await refreshShared();
+  }
+
+  // Blocking.
+  Future<void> refreshBlocked() async {
+    blocked = _people((await call('/v1/friends/blocked', get: true))['blocked']);
+    notifyListeners();
+  }
+
+  Future<void> block(String userId) async {
+    await call('/v1/friends/block', body: {'userId': userId});
+    await Future.wait([refreshFriends(), refreshShared(), refreshConversations(), refreshBlocked()]);
+  }
+
+  Future<void> unblock(String userId) async {
+    await call('/v1/friends/unblock', body: {'userId': userId});
+    await refreshBlocked();
   }
 
   // Chat.
@@ -482,6 +540,8 @@ class Social extends ChangeNotifier {
     conversations = const [];
     shared = const [];
     sharedByMe = const {};
+    publicMine = const {};
+    blocked = const [];
     loaded = false;
     notifyListeners();
   }

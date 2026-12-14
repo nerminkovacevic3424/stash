@@ -6,6 +6,7 @@ import '../models.dart';
 import '../services/api.dart';
 import '../services/auth.dart';
 import '../services/pending_queue.dart';
+import '../services/push.dart';
 import '../services/social.dart';
 import '../services/suggester.dart';
 import '../services/sync.dart';
@@ -21,6 +22,7 @@ class Store extends ChangeNotifier {
     sync = SyncService(repo, this.api, auth);
     auth.beforeSignIn = sync.adopt;
     social = Social(this.api, auth);
+    push = PushService(auth, social);
     // A friend changed a folder of yours that you share with them.
     social.onSync = () => unawaited(background());
     _token = auth.token;
@@ -28,6 +30,7 @@ class Store extends ChangeNotifier {
   }
 
   late final Social social;
+  late final PushService push;
   String? _token;
 
   /// Opens the live connection for the account restored at launch, or after
@@ -151,6 +154,8 @@ class Store extends ChangeNotifier {
   /// the server yet and [force] is not set.
   Future<bool> signOut({bool force = false}) async {
     if (auth.hasAccount) {
+      // This phone stops getting the account's notifications.
+      await push.unregister();
       try {
         await sync.sync(); // waits for one already running…
         await sync.sync(); // …then sends anything saved meanwhile

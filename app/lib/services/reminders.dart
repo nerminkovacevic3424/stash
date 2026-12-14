@@ -45,6 +45,16 @@ class Reminders {
     return null;
   }
 
+  /// A notification channel for other kinds of notifications (chat messages).
+  static Future<void> createChannel(String id, String name, String description) async {
+    try {
+      await init();
+      await _android?.createNotificationChannel(
+        AndroidNotificationChannel(id, name, description: description, importance: Importance.high),
+      );
+    } catch (_) {}
+  }
+
   // Notification ids are ints; derive a stable one from the post id.
   static int _id(String postId) => postId.hashCode & 0x7fffffff;
 

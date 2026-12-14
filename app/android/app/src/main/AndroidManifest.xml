@@ -7,6 +7,13 @@
         android:label="Swoopsy"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <!-- Chat notifications (Firebase Cloud Messaging): icon and channel. -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_stash" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="messages" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

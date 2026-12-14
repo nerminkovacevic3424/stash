@@ -109,7 +109,10 @@ class _FriendsScreenState extends State<FriendsScreen> {
   @override
   void initState() {
     super.initState();
-    if (store.auth.hasAccount) unawaited(social.refreshFriends().catchError((_) {}));
+    if (store.auth.hasAccount) {
+      unawaited(social.refreshFriends().catchError((_) {}));
+      unawaited(social.refreshBlocked().catchError((_) {}));
+    }
   }
 
   @override
@@ -266,6 +269,11 @@ class _FriendsScreenState extends State<FriendsScreen> {
                               spacing: 4,
                               children: [
                                 IconButton(
+                                  tooltip: 'Block',
+                                  icon: const Icon(Icons.block_rounded),
+                                  onPressed: () => blockFlow(context, store, p),
+                                ),
+                                IconButton(
                                   tooltip: 'Decline',
                                   icon: const Icon(Icons.close_rounded),
                                   onPressed: () => guarded(context, () => social.respond(p.id, false)),
@@ -296,6 +304,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                           trailing: PopupMenuButton<String>(
                             onSelected: (v) async {
                               if (v == 'message') return _message(p);
+                              if (v == 'block') return blockFlow(context, store, p);
                               final ok = await confirm(
                                 context,
                                 title: 'Unfriend ${p.displayName}?',
@@ -309,6 +318,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                             itemBuilder: (_) => const [
                               PopupMenuItem(value: 'message', child: Text('Message')),
                               PopupMenuItem(value: 'remove', child: Text('Unfriend')),
+                              PopupMenuItem(value: 'block', child: Text('Block')),
                             ],
                           ),
                         ),
@@ -322,6 +332,19 @@ class _FriendsScreenState extends State<FriendsScreen> {
                             trailing: TextButton(
                               onPressed: () => guarded(context, () => social.unfriend(p.id)),
                               child: const Text('Cancel'),
+                            ),
+                          ),
+                      ],
+                      if (social.blocked.isNotEmpty) ...[
+                        _Header('Blocked · ${social.blocked.length}'),
+                        for (final p in social.blocked)
+                          ListTile(
+                            leading: PersonAvatar(person: p),
+                            title: Text(p.displayName),
+                            subtitle: const Text('Can\'t find you, message you or see your folders'),
+                            trailing: TextButton(
+                              onPressed: () => guarded(context, () => social.unblock(p.id)),
+                              child: const Text('Unblock'),
                             ),
                           ),
                       ],
@@ -471,4 +494,20 @@ Future<void> shareText(BuildContext context, String text) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (context.mounted) toast(context, 'Copied. Paste it into a message.');
   }
+}
+
+/// Blocks someone after saying what that does.
+Future<void> blockFlow(BuildContext context, Store store, Person person) async {
+  final ok = await confirm(
+    context,
+    title: 'Block ${person.displayName}?',
+    message:
+        'They are removed from your friends and can\'t find you, send you requests or message you. Folders you share with each other stop being shared. They are not told. You can unblock them from Friends.',
+    confirmLabel: 'Block',
+    icon: Icons.block_rounded,
+    destructive: true,
+  );
+  if (!ok || !context.mounted) return;
+  final done = await succeeded(context, () => store.social.block(person.id));
+  if (done && context.mounted) toast(context, '${person.displayName} is blocked');
 }

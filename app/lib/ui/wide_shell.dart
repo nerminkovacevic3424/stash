@@ -13,6 +13,7 @@ import 'tidy_screen.dart';
 import 'social/chats_screen.dart';
 import 'social/friends_screen.dart';
 import 'social/shared_screens.dart';
+import 'social/explore_screen.dart';
 
 /// From this window width up, the app shows a sidebar beside its screens.
 const wideLayoutWidth = 1000.0;
@@ -163,6 +164,7 @@ class _WideShellState extends State<WideShell> {
                     () => FriendsScreen(store: store),
                     count: store.social.requests > 0 ? store.social.requests : null,
                   ),
+                  item('explore', Icons.explore_outlined, 'Explore', () => ExploreScreen(store: store)),
                 ],
                 if (store.social.shared.isNotEmpty) ...[
                   Padding(

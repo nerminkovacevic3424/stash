@@ -29,6 +29,7 @@ import '../services/social.dart' show inviteCodeIn;
 import 'social/chats_screen.dart';
 import 'social/friends_screen.dart';
 import 'social/shared_screens.dart';
+import 'social/explore_screen.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key, required this.store});
@@ -147,6 +148,11 @@ class HomeScreen extends StatelessWidget {
                               builder: (context, _) => Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
+                                  IconButton(
+                                    tooltip: 'Explore',
+                                    icon: const Icon(Icons.explore_outlined),
+                                    onPressed: () => _push(context, ExploreScreen(store: store)),
+                                  ),
                                   IconButton(
                                     tooltip: 'Friends',
                                     icon: Badge(

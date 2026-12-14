@@ -31,10 +31,20 @@ jobs:
         env:
           STASH_BACKEND_URL: ${{ vars.STASH_BACKEND_URL || 'https://api.swoopsy.space' }}
           STASH_APP_KEY: ${{ secrets.STASH_APP_KEY }}
+          # Phone notifications: the Firebase Android app's settings, kept as
+          # repository variables. Without them the app has no push.
+          FIREBASE_API_KEY: ${{ vars.FIREBASE_API_KEY }}
+          FIREBASE_APP_ID: ${{ vars.FIREBASE_APP_ID }}
+          FIREBASE_SENDER_ID: ${{ vars.FIREBASE_SENDER_ID }}
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
         run: |
           flutter build apk --release \
             --dart-define=STASH_BACKEND_URL="$STASH_BACKEND_URL" \
-            --dart-define=STASH_APP_KEY="$STASH_APP_KEY"
+            --dart-define=STASH_APP_KEY="$STASH_APP_KEY" \
+            --dart-define=FIREBASE_API_KEY="$FIREBASE_API_KEY" \
+            --dart-define=FIREBASE_APP_ID="$FIREBASE_APP_ID" \
+            --dart-define=FIREBASE_SENDER_ID="$FIREBASE_SENDER_ID" \
+            --dart-define=FIREBASE_PROJECT_ID="$FIREBASE_PROJECT_ID"
           cp build/app/outputs/flutter-apk/app-release.apk swoopsy.apk
       - uses: actions/upload-artifact@v4
         with:

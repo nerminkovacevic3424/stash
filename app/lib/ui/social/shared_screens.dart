@@ -267,16 +267,39 @@ class _SharedFolderScreenState extends State<SharedFolderScreen> {
     if (done && mounted) Navigator.of(context).pop();
   }
 
+  Future<void> _follow(bool on) async {
+    final done = await succeeded(context, () => social.follow(widget.ownerId, widget.folderId, on));
+    if (!done || !mounted) return;
+    toast(context, on ? 'Following. It shows on your Home.' : 'Unfollowed');
+    await _load();
+  }
+
   @override
   Widget build(BuildContext context) {
     final v = _view;
     final scheme = Theme.of(context).colorScheme;
     final editor = v?.role == 'editor';
+    final public = v?.role == 'public';
     return Scaffold(
       appBar: AppBar(
         title: Text(v == null ? 'Shared folder' : '${v.emoji}  ${v.name}'),
         actions: [
-          if (v != null)
+          if (v != null && public)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: v.following
+                  ? OutlinedButton.icon(
+                      onPressed: () => _follow(false),
+                      icon: const Icon(Icons.check_rounded, size: 18),
+                      label: const Text('Following'),
+                    )
+                  : FilledButton.icon(
+                      onPressed: () => _follow(true),
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: const Text('Follow'),
+                    ),
+            ),
+          if (v != null && !public)
             PopupMenuButton<String>(
               onSelected: (_) => _leave(),
               itemBuilder: (_) => const [PopupMenuItem(value: 'leave', child: Text('Leave this folder'))],
@@ -312,8 +335,14 @@ class _SharedFolderScreenState extends State<SharedFolderScreen> {
                 children: [
                   ListTile(
                     leading: PersonAvatar(person: v.owner),
-                    title: Text('Shared by ${v.owner.displayName}'),
-                    subtitle: Text(editor ? 'You can add and remove links' : 'You can view and save posts'),
+                    title: Text(public ? 'Public folder by ${v.owner.displayName}' : 'Shared by ${v.owner.displayName}'),
+                    subtitle: Text(
+                      editor
+                          ? 'You can add and remove links'
+                          : public
+                          ? 'Follow it to see it on your Home'
+                          : 'You can view and save posts',
+                    ),
                   ),
                   if (v.posts.isEmpty)
                     Padding(

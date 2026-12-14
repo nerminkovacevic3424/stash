@@ -8,6 +8,7 @@ import 'undo.dart';
 import 'widgets.dart';
 import 'social/chats_screen.dart';
 import 'social/shared_screens.dart';
+import 'social/explore_screen.dart';
 
 /// A grid of saved posts: one folder, or (with no [folderId]) every post,
 /// optionally narrowed to favorites, not-yet-watched posts or one tag.
@@ -290,6 +291,8 @@ class _FolderScreenState extends State<FolderScreen> {
                         'emoji': folder.emoji,
                         'color': folder.color,
                       });
+                    } else if (v == 'public') {
+                      await togglePublicFlow(context, store, folder);
                     } else if (v == 'send') {
                       await sendFolder(context, store, folder);
                     } else if (v == 'edit') {
@@ -303,6 +306,11 @@ class _FolderScreenState extends State<FolderScreen> {
                       PopupMenuItem(value: 'share', child: Text('Share with friends')),
                       PopupMenuItem(value: 'chat', child: Text('Send in a chat')),
                     ],
+                    if (store.auth.hasAccount && !folder.isUnsorted)
+                      PopupMenuItem(
+                        value: 'public',
+                        child: Text(store.social.publicMine.containsKey(folder.id) ? 'Make private' : 'Make public…'),
+                      ),
                     const PopupMenuItem(value: 'send', child: Text('Send as text')),
                     if (!folder.isUnsorted) ...const [
                       PopupMenuItem(value: 'edit', child: Text('Rename, emoji and color')),
