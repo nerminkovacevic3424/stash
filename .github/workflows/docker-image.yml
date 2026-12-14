@@ -1,0 +1,23 @@
+name: Server image
+
+# Builds the same Docker image Railway deploys, so a broken build shows up on
+# the pull request instead of on Railway.
+on:
+  pull_request:
+    paths: ['app/**', 'backend/**', 'Dockerfile', '.dockerignore', 'railway.json', '.github/workflows/docker-image.yml']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t swoopsy .
+      - name: Start it and check health and the web app
+        run: |
+          docker run -d --name swoopsy -p 8787:8787 -e PORT=8787 swoopsy
+          for i in $(seq 1 20); do curl -fs localhost:8787/health && break; sleep 1; done
+          curl -fs localhost:8787/health
+          curl -fs localhost:8787/ | grep -q flutter_bootstrap.js
+          curl -fsI localhost:8787/main.dart.js
+          docker logs swoopsy
