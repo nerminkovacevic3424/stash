@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:path/path.dart' as p;
 import 'package:path_provider_foundation/path_provider_foundation.dart';
 import 'package:sqflite/sqflite.dart';
@@ -99,13 +100,25 @@ class Repo {
     if (kIsWeb) return 'stash.db';
     if (Platform.isIOS) {
       try {
-        final dir = await PathProviderFoundation().getContainerPath(appGroupIdentifier: Config.appGroupId);
+        final dir = await PathProviderFoundation().getContainerPath(appGroupIdentifier: await _iosAppGroupId());
         if (dir != null) return p.join(dir, 'stash.db');
       } catch (_) {
         // App Group not configured yet; fall through to the app's own sandbox.
       }
     }
     return p.join(await getDatabasesPath(), 'stash.db');
+  }
+
+  /// The App Group this build was signed with. AltStore and SideStore rename
+  /// it when signing with a free Apple ID; the iOS side reports the real one.
+  static Future<String> _iosAppGroupId() async {
+    try {
+      final id = await const MethodChannel('stash/appgroup').invokeMethod<String>('id');
+      if (id != null && id.isNotEmpty) return id;
+    } catch (_) {
+      // Older native side without the channel: use the default.
+    }
+    return Config.appGroupId;
   }
 
   static Future<Repo> open({String? path, DatabaseFactory? factory}) async {

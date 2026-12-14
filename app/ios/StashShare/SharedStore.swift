@@ -1,8 +1,32 @@
 import Foundation
 import SQLite3
 
-/// Must match the App Group on both targets and `Config.appGroupId` in lib/config.dart.
-let appGroupId = "group.com.example.stash"
+/// The App Group this build was signed with. Defaults to `Config.appGroupId` in
+/// lib/config.dart; see `AppGroup.resolve()`.
+let appGroupId = AppGroup.resolve()
+
+enum AppGroup {
+    /// Must match the App Group on both targets and `Config.appGroupId` in lib/config.dart.
+    static let defaultId = "group.com.example.stash"
+
+    /// AltStore and SideStore re-register App Groups under new names when they
+    /// sign with a free Apple ID, and list the names they used in Info.plist as
+    /// `ALTAppGroups`. Use the first group this extension can actually open,
+    /// checking its own Info.plist and then the app it ships inside.
+    static func resolve() -> String {
+        var bundles = [Bundle.main]
+        let hostURL = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        if hostURL.pathExtension == "app", let host = Bundle(url: hostURL) { bundles.append(host) }
+        var candidates: [String] = []
+        for bundle in bundles {
+            candidates += (bundle.object(forInfoDictionaryKey: "ALTAppGroups") as? [String]) ?? []
+        }
+        candidates.append(defaultId)
+        return candidates.first {
+            FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil
+        } ?? defaultId
+    }
+}
 
 let unsortedId = "unsorted"
 
