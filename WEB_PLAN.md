@@ -26,7 +26,11 @@ From a short path (the Windows path limit applies to builds):
 
 Commit and push; Render redeploys the server with the new web app.
 
+## Desktop layout
+
+From 1000 px wide the app shows a sidebar with the views and folders (`app/lib/ui/wide_shell.dart`).
+Sign-in and the first-run screens stay a column, capped at 1100 px.
+
 ## Not done
 
-- A wider desktop layout (the app is a phone-width column, capped at 1100 px).
 - Translating phone-specific wording beyond the first-run screens.

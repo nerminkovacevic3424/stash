@@ -13,6 +13,7 @@ import '../services/reminders.dart';
 import 'dialogs.dart';
 import 'folder_sheets.dart';
 import 'post_details.dart';
+import 'undo.dart';
 import 'widgets.dart';
 
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -93,10 +94,7 @@ Future<void> runPostAction(BuildContext context, Store store, Post post, PostAct
     case PostAction.move:
       final target = await pickFolder(context, store, currentId: post.folderId);
       if (target == null) return;
-      await store.movePost(post, target.id);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Moved to ${target.name}')));
-      }
+      if (context.mounted) await moveWithUndo(context, store, [post], target);
     case PostAction.note:
       final note = await _editNote(context, post);
       if (note != null) await store.mutate(() => store.repo.setNote(post.id, note));
@@ -139,15 +137,8 @@ Future<void> runPostAction(BuildContext context, Store store, Post post, PostAct
     case PostAction.copy:
       await Clipboard.setData(ClipboardData(text: post.url));
     case PostAction.delete:
-      final ok = await confirm(
-        context,
-        icon: Icons.delete_outline_rounded,
-        title: 'Delete this saved post?',
-        message: 'It is removed from Stash only. The original post is not affected.',
-        confirmLabel: 'Delete',
-        destructive: true,
-      );
-      if (ok == true) await store.mutate(() => store.repo.deletePost(post.id));
+      // Deleted at once; the snackbar offers Undo instead of a confirmation.
+      await deleteWithUndo(context, store, [post.id]);
   }
 }
 

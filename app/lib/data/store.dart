@@ -9,6 +9,7 @@ import '../services/pending_queue.dart';
 import '../services/suggester.dart';
 import '../services/sync.dart';
 import 'repo.dart';
+import 'samples.dart';
 
 /// App-wide state for the main app. Screens listen to it and re-query on change.
 class Store extends ChangeNotifier {
@@ -37,6 +38,9 @@ class Store extends ChangeNotifier {
   int favorites = 0;
   int unwatched = 0;
 
+  /// How many of the example posts (see samples.dart) are still here.
+  int samples = 0;
+
   /// Most used AI tags with their post counts.
   List<MapEntry<String, int>> tags = const [];
 
@@ -58,6 +62,7 @@ class Store extends ChangeNotifier {
     favorites = fav;
     unwatched = todo;
     tags = await repo.topTags();
+    samples = (await samplePostIds(repo)).length;
     notifyListeners();
   }
 

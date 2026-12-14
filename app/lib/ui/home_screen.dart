@@ -4,11 +4,14 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../data/samples.dart';
 import '../data/store.dart';
 import '../models.dart';
 import '../services/link_parser.dart';
 import '../share/share_sheet.dart';
 import 'account_screen.dart';
+import 'backup_screen.dart';
+import 'clipboard_offer.dart';
 import 'dialogs.dart';
 import 'folder_screen.dart';
 import 'folder_sheets.dart';
@@ -17,9 +20,11 @@ import 'post_details.dart';
 import 'post_card.dart';
 import 'reorder_screen.dart';
 import 'search_screen.dart';
+import 'surprise.dart';
 import 'theme.dart';
 import 'tidy_screen.dart';
 import 'widgets.dart';
+import 'wide_shell.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key, required this.store});
@@ -88,6 +93,14 @@ class HomeScreen extends StatelessWidget {
         final empty = total == 0 && visible.isEmpty;
 
         return Scaffold(
+          // On wide windows the sidebar has its own Add button.
+          floatingActionButton: MediaQuery.sizeOf(context).width >= wideLayoutWidth
+              ? null
+              : FloatingActionButton.extended(
+                  onPressed: () => addLinkFlow(context, store),
+                  icon: const Icon(Icons.add_link_rounded),
+                  label: const Text('Add a link'),
+                ),
           body: SafeArea(
             bottom: false,
             child: RefreshIndicator(
@@ -124,22 +137,19 @@ class HomeScreen extends StatelessWidget {
                               ],
                             ),
                           ),
-                          IconButton(
-                            tooltip: 'Add a link',
-                            icon: const Icon(Icons.add_link_rounded),
-                            onPressed: () => addLinkFlow(context, store),
-                          ),
                           PopupMenuButton<String>(
                             tooltip: 'More',
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                             onSelected: (v) => _push(context, switch (v) {
                               'reorder' => ReorderScreen(store: store),
                               'tidy' => TidyScreen(store: store),
+                              'backup' => BackupScreen(store: store),
                               _ => AccountScreen(store: store),
                             }),
                             itemBuilder: (_) => const [
                               PopupMenuItem(value: 'tidy', child: Text('Tidy up with AI')),
                               PopupMenuItem(value: 'reorder', child: Text('Reorder folders')),
+                              PopupMenuItem(value: 'backup', child: Text('Backup and restore')),
                               PopupMenuItem(value: 'account', child: Text('Settings')),
                             ],
                           ),
@@ -152,6 +162,18 @@ class HomeScreen extends StatelessWidget {
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
                         child: _SearchPill(onTap: () => _push(context, SearchScreen(store: store))),
+                      ),
+                    ),
+                  SliverToBoxAdapter(child: ClipboardOffer(store: store)),
+                  if (store.samples > 0)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+                        child: _ExamplesBanner(
+                          onRemove: () async {
+                            await store.mutate(() => removeSamples(store.repo));
+                          },
+                        ),
                       ),
                     ),
                   if (!empty)
@@ -192,6 +214,13 @@ class HomeScreen extends StatelessWidget {
                         ),
                       ),
                     ),
+                  if (!empty && store.unwatched > 0)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+                        child: _SurpriseCard(count: store.unwatched, onTap: () => surpriseMe(context, store)),
+                      ),
+                    ),
                   if (!empty && store.tags.length >= 3)
                     SliverToBoxAdapter(
                       child: SizedBox(
@@ -218,6 +247,7 @@ class HomeScreen extends StatelessWidget {
                       child: _EmptyState(
                         onCreate: () => createFolderFlow(context, store),
                         onAddLink: () => addLinkFlow(context, store),
+                        onExamples: () => store.mutate(() => addSamples(store.repo)),
                       ),
                     )
                   else ...[
@@ -247,7 +277,8 @@ class HomeScreen extends StatelessWidget {
                       ),
                     ),
                     SliverPadding(
-                      padding: EdgeInsets.fromLTRB(20, 0, 20, 32 + MediaQuery.paddingOf(context).bottom),
+                      // Room at the bottom so the Add button never covers the last row.
+                      padding: EdgeInsets.fromLTRB(20, 0, 20, 96 + MediaQuery.paddingOf(context).bottom),
                       sliver: SliverGrid.builder(
                         gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                           maxCrossAxisExtent: 240,
@@ -297,6 +328,12 @@ Future<void> addLinkFlow(BuildContext context, Store store) async {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('That does not look like a link')));
     return;
   }
+  await saveLinkText(context, store, text);
+}
+
+/// Opens the save sheet (the same one the share menu uses) for [text], which
+/// holds a link or a folder someone sent.
+Future<void> saveLinkText(BuildContext context, Store store, String text) async {
   await Navigator.push(
     context,
     PageRouteBuilder<void>(
@@ -311,6 +348,63 @@ Future<void> addLinkFlow(BuildContext context, Store store) async {
   );
   await store.reload();
   unawaited(store.background());
+}
+
+/// "Can't decide? Pick one for me" — opens a random unwatched post.
+class _SurpriseCard extends StatelessWidget {
+  const _SurpriseCard({required this.count, required this.onTap});
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Semantics(
+      button: true,
+      label: 'Pick something to watch for me',
+      child: Material(
+        borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        child: Ink(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(colors: [scheme.primaryContainer, scheme.tertiaryContainer]),
+          ),
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+              child: Row(
+                children: [
+                  Icon(Icons.casino_outlined, color: scheme.onPrimaryContainer),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Can\'t decide what to watch?',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: scheme.onPrimaryContainer,
+                          ),
+                        ),
+                        Text(
+                          'Let Stash pick one of your $count unwatched saves',
+                          style: theme.textTheme.bodySmall?.copyWith(color: scheme.onPrimaryContainer),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.chevron_right_rounded, color: scheme.onPrimaryContainer),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _QuickTile extends StatelessWidget {
@@ -554,10 +648,43 @@ class _Cover extends StatelessWidget {
   }
 }
 
+/// Says that the library holds example posts, with a way to clear them.
+class _ExamplesBanner extends StatelessWidget {
+  const _ExamplesBanner({required this.onRemove});
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Material(
+      color: scheme.tertiaryContainer,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+        child: Row(
+          children: [
+            Icon(Icons.lightbulb_outline_rounded, color: scheme.onTertiaryContainer),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'These are examples to show you around. Tap one to open it, or hold it for details.',
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onTertiaryContainer),
+              ),
+            ),
+            TextButton(onPressed: onRemove, child: const Text('Remove')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.onCreate, required this.onAddLink});
+  const _EmptyState({required this.onCreate, required this.onAddLink, required this.onExamples});
   final VoidCallback onCreate;
   final VoidCallback onAddLink;
+  final VoidCallback onExamples;
 
   @override
   Widget build(BuildContext context) {
@@ -611,6 +738,13 @@ class _EmptyState extends StatelessWidget {
               label: const Text('Create a folder'),
             ),
           ],
+          const SizedBox(height: 8),
+          TextButton.icon(
+            style: TextButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+            onPressed: onExamples,
+            icon: const Icon(Icons.auto_awesome_outlined),
+            label: const Text('Show me with a few examples'),
+          ),
         ],
       ),
     );
