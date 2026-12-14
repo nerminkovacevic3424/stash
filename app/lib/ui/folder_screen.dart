@@ -198,9 +198,9 @@ class _FolderScreenState extends State<FolderScreen> {
     final Widget avatar = folder != null
         ? FolderAvatar(emoji: folder.emoji, color: folder.color, size: 40)
         : Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(12)),
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(10)),
             child: Icon(icon, size: 20, color: scheme.onPrimaryContainer),
           );
 
@@ -371,15 +371,15 @@ class _FolderScreenState extends State<FolderScreen> {
                         final columns = (box.maxWidth / 240).ceil().clamp(2, 6);
                         final rows = (posts.length / columns).ceil();
                         return ListView.builder(
-                          padding: EdgeInsets.fromLTRB(20, 8, 20, 24 + MediaQuery.paddingOf(context).bottom),
+                          padding: EdgeInsets.fromLTRB(16, 8, 16, 24 + MediaQuery.paddingOf(context).bottom),
                           itemCount: rows,
                           itemBuilder: (_, r) => Padding(
-                            padding: const EdgeInsets.only(bottom: 14),
+                            padding: const EdgeInsets.only(bottom: 12),
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 for (var c = 0; c < columns; c++) ...[
-                                  if (c > 0) const SizedBox(width: 14),
+                                  if (c > 0) const SizedBox(width: 12),
                                   Expanded(
                                     child: r * columns + c < posts.length
                                         ? _tile(posts[r * columns + c])

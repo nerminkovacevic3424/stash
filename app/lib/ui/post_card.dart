@@ -13,6 +13,7 @@ import '../services/reminders.dart';
 import 'dialogs.dart';
 import 'folder_sheets.dart';
 import 'post_details.dart';
+import 'theme.dart';
 import 'undo.dart';
 import 'widgets.dart';
 import 'social/chats_screen.dart';
@@ -190,6 +191,7 @@ class PostTile extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final muted = scheme.onSurfaceVariant;
+    final p = Palette.of(context);
     final caption = _summary(post);
     final selecting = selected != null;
 
@@ -197,126 +199,118 @@ class PostTile extends StatelessWidget {
       button: true,
       selected: selected,
       label: '${postTitle(post)}. ${caption ?? ''}',
-      child: InkWell(
-        borderRadius: BorderRadius.circular(20),
-        onTap: selecting ? onSelect : () => openPost(context, store, post),
-        onLongPress: onSelect ?? () => showPostDetails(context, store, post),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AspectRatio(
-              aspectRatio: 0.8,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(20),
+      // The website's post card: a bordered card, the picture on top, the
+      // text and the ··· menu inside.
+      child: Material(
+        color: p.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radiusLg),
+          side: BorderSide(color: selected == true ? scheme.primary : p.border, width: selected == true ? 2 : 1),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: selecting ? onSelect : () => openPost(context, store, post),
+          onLongPress: onSelect ?? () => showPostDetails(context, store, post),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AspectRatio(
+                aspectRatio: 16 / 10,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    PostImage(url: post.thumbnailUrl, platform: post.platform, iconSize: 34),
-                    const Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      height: 72,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: [Color(0x00000000), Color(0x99000000)],
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(left: 10, top: 10, child: PlatformBadge(post.platform, size: 26)),
+                    PostImage(url: post.thumbnailUrl, platform: post.platform, iconSize: 30),
+                    Positioned(left: 8, top: 8, child: PlatformBadge(post.platform, size: 22)),
                     if (selecting) ...[
                       if (selected!) Positioned.fill(child: ColoredBox(color: scheme.primary.withValues(alpha: 0.28))),
                       Positioned(
                         right: 8,
                         top: 8,
                         child: Container(
-                          width: 28,
-                          height: 28,
+                          width: 26,
+                          height: 26,
                           decoration: BoxDecoration(
                             color: selected! ? scheme.primary : const Color(0x59000000),
                             shape: BoxShape.circle,
                             border: Border.all(color: Colors.white, width: 2),
                           ),
-                          child: selected! ? Icon(Icons.check_rounded, size: 18, color: scheme.onPrimary) : null,
+                          child: selected! ? Icon(Icons.check_rounded, size: 16, color: scheme.onPrimary) : null,
                         ),
                       ),
-                    ] else
-                      Positioned(
-                        right: 6,
-                        top: 6,
-                        child: _PostMenu(
-                          store: store,
-                          post: post,
-                          child: Container(
-                            width: 34,
-                            height: 34,
-                            decoration: const BoxDecoration(color: Color(0x59000000), shape: BoxShape.circle),
-                            child: const Icon(Icons.more_horiz_rounded, color: Colors.white, size: 20),
-                          ),
-                        ),
-                      ),
-                    Positioned(
-                      left: 12,
-                      right: 12,
-                      bottom: 10,
+                    ],
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 2, 0),
+                child: Row(
+                  children: [
+                    Expanded(
                       child: Text(
                         postTitle(post),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13),
+                        style: theme.textTheme.titleSmall?.copyWith(fontSize: 13.5),
                       ),
                     ),
+                    if (!selecting)
+                      _PostMenu(
+                        store: store,
+                        post: post,
+                        child: Padding(
+                          padding: const EdgeInsets.all(6),
+                          child: Icon(Icons.more_horiz_rounded, color: p.text3, size: 20),
+                        ),
+                      )
+                    else
+                      const SizedBox(height: 32),
                   ],
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
-              child: ExpandableText(
-                caption ?? (post.metaStatus == 0 ? 'Preview loads when you are online' : 'No description yet'),
-                ai: post.aiDescription != null,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  height: 1.3,
-                  fontSize: 13,
-                  color: caption == null ? muted : scheme.onSurface,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
+                child: ExpandableText(
+                  caption ?? (post.metaStatus == 0 ? 'Preview loads when you are online' : 'No description yet'),
+                  ai: post.aiDescription != null,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    height: 1.35,
+                    fontSize: 13,
+                    color: caption == null ? muted : scheme.onSurface,
+                  ),
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 5, 4, 4),
-              child: Row(
-                children: [
-                  Text(formatDate(post.createdAt), style: theme.textTheme.labelSmall?.copyWith(color: muted)),
-                  if (post.watched) ...[
-                    const SizedBox(width: 6),
-                    Icon(Icons.check_circle_rounded, size: 13, color: muted, semanticLabel: 'Watched'),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+                child: Row(
+                  children: [
+                    Text(formatDate(post.createdAt), style: theme.textTheme.labelSmall?.copyWith(color: p.text3)),
+                    if (post.watched) ...[
+                      const SizedBox(width: 6),
+                      Icon(Icons.check_circle_rounded, size: 13, color: muted, semanticLabel: 'Watched'),
+                    ],
+                    if (post.note != null) ...[
+                      const SizedBox(width: 6),
+                      Icon(Icons.sticky_note_2_outlined, size: 13, color: muted),
+                    ],
+                    if (post.remindAt != null && post.remindAt!.isAfter(DateTime.now())) ...[
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.notifications_active_outlined,
+                        size: 13,
+                        color: scheme.primary,
+                        semanticLabel: 'Reminder set',
+                      ),
+                    ],
+                    if (post.favorite) ...[
+                      const SizedBox(width: 6),
+                      const Icon(Icons.favorite_rounded, size: 13, color: Color(0xFFE5484D), semanticLabel: 'Favorite'),
+                    ],
                   ],
-                  if (post.note != null) ...[
-                    const SizedBox(width: 6),
-                    Icon(Icons.sticky_note_2_outlined, size: 13, color: muted),
-                  ],
-                  if (post.remindAt != null && post.remindAt!.isAfter(DateTime.now())) ...[
-                    const SizedBox(width: 6),
-                    Icon(
-                      Icons.notifications_active_outlined,
-                      size: 13,
-                      color: scheme.primary,
-                      semanticLabel: 'Reminder set',
-                    ),
-                  ],
-                  if (post.favorite) ...[
-                    const SizedBox(width: 6),
-                    const Icon(Icons.favorite_rounded, size: 13, color: Color(0xFFE5484D), semanticLabel: 'Favorite'),
-                  ],
-                ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -347,7 +341,7 @@ class PostCard extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            PostThumb(url: post.thumbnailUrl, platform: post.platform, size: 76, radius: 16),
+            PostThumb(url: post.thumbnailUrl, platform: post.platform, size: 72, radius: 12),
             const SizedBox(width: 16),
             Expanded(
               child: Column(
@@ -421,19 +415,21 @@ class PlatformFilter extends StatelessWidget {
                 button: true,
                 selected: value == p,
                 child: Material(
-                  color: value == p ? scheme.onSurface : scheme.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(999),
+                  color: value == p ? scheme.primaryContainer : scheme.surfaceContainerLow,
+                  shape: StadiumBorder(
+                    side: BorderSide(color: value == p ? scheme.primary.withValues(alpha: 0.5) : scheme.outlineVariant),
+                  ),
                   clipBehavior: Clip.antiAlias,
                   child: InkWell(
                     onTap: () => onChanged(p),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
                       child: Text(
                         label,
                         style: TextStyle(
-                          fontSize: 14,
+                          fontSize: 13,
                           fontWeight: FontWeight.w600,
-                          color: value == p ? scheme.surface : scheme.onSurface,
+                          color: value == p ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
                         ),
                       ),
                     ),

@@ -224,7 +224,7 @@ class _ShareSheetState extends State<ShareSheet> {
             style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
           ),
           const SizedBox(height: 20),
-          FilledButton.tonal(onPressed: _close, child: const Text('Close')),
+          FilledButton.tonal(style: fullWidthButton, onPressed: _close, child: const Text('Close')),
         ],
       );
     }
@@ -280,7 +280,7 @@ class _ShareSheetState extends State<ShareSheet> {
             ],
           ),
         const SizedBox(height: 6),
-        FilledButton(
+        FilledButton(style: fullWidthButton, 
           onPressed: c.hasChoice && c.stage == ShareStage.ready ? () => c.save(_note.text) : null,
           child: c.stage == ShareStage.saving
               ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5))

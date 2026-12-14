@@ -8,6 +8,7 @@ import '../services/reminders.dart';
 import '../services/sounds.dart';
 import 'dialogs.dart';
 import 'auth_screens.dart';
+import 'theme.dart';
 
 /// Settings: the signed-in account, and the server the app talks to.
 class AccountScreen extends StatelessWidget {
@@ -159,7 +160,7 @@ class _NotificationsSectionState extends State<_NotificationsSection> with Widge
         ),
         const SizedBox(height: 16),
         if (on == false)
-          FilledButton.tonal(
+          FilledButton.tonal(style: fullWidthButton, 
             onPressed: () async {
               await Reminders.ensurePermission(context);
               await _check();
@@ -289,13 +290,13 @@ class _AccountSection extends StatelessWidget {
                 style: muted,
               ),
               const SizedBox(height: 16),
-              FilledButton(
+              FilledButton(style: fullWidthButton, 
                 onPressed: () =>
                     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => SignUpScreen(auth: auth))),
                 child: const Text('Create an account'),
               ),
               const SizedBox(height: 8),
-              FilledButton.tonal(
+              FilledButton.tonal(style: fullWidthButton, 
                 onPressed: () => Navigator.push(
                   context,
                   MaterialPageRoute<void>(builder: (_) => SignInScreen(auth: auth, fromSettings: true)),
@@ -595,7 +596,7 @@ class _ServerSectionState extends State<_ServerSection> {
           decoration: const InputDecoration(hintText: 'https://your-server.example.com'),
         ),
         const SizedBox(height: 12),
-        FilledButton.tonal(onPressed: _busy ? null : _save, child: Text(_busy ? 'Checking…' : 'Save and test')),
+        FilledButton.tonal(style: fullWidthButton, onPressed: _busy ? null : _save, child: Text(_busy ? 'Checking…' : 'Save and test')),
         if (_ok != null)
           Padding(
             padding: const EdgeInsets.only(top: 14),

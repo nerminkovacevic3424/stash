@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../data/backup.dart';
 import '../data/store.dart';
+import 'theme.dart';
 
 /// Save the whole library to a file, and load one back. Moves a library to a
 /// new phone, or between the phone and the web app.
@@ -107,7 +108,7 @@ class _BackupScreenState extends State<BackupScreen> {
             body:
                 'Saves all ${store.folders.length} folders and ${store.total} posts, with your notes, '
                 'favorites and tags, to one file you can keep anywhere.',
-            button: FilledButton.icon(
+            button: FilledButton.icon(style: fullWidthButton, 
               onPressed: _busy ? null : _export,
               icon: const Icon(Icons.download_rounded),
               label: const Text('Save backup file'),
@@ -120,7 +121,7 @@ class _BackupScreenState extends State<BackupScreen> {
             body:
                 'Adds the folders and posts from a backup file to this library. Nothing here is '
                 'removed or replaced, and posts you already have are skipped.',
-            button: FilledButton.tonalIcon(
+            button: FilledButton.tonalIcon(style: fullWidthButton, 
               onPressed: _busy ? null : _import,
               icon: const Icon(Icons.upload_file_rounded),
               label: const Text('Choose backup file'),

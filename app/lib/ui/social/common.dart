@@ -7,6 +7,7 @@ import '../../services/link_parser.dart';
 import '../../services/social.dart';
 import '../dialogs.dart';
 import '../folder_sheets.dart';
+import '../theme.dart';
 
 /// Round initial on a color picked from the person's id, so everyone keeps
 /// their color across screens.
@@ -192,7 +193,7 @@ class _FriendPickerState extends State<_FriendPicker> {
                 top: false,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-                  child: FilledButton(
+                  child: FilledButton(style: fullWidthButton, 
                     onPressed: _picked.isEmpty
                         ? null
                         : () => Navigator.pop(context, [

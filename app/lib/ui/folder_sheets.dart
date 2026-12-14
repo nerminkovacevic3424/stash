@@ -128,7 +128,7 @@ class _FolderEditorState extends State<_FolderEditor> {
               ),
             ),
             const SizedBox(height: 16),
-            FilledButton(
+            FilledButton(style: fullWidthButton, 
               onPressed: _name.text.trim().isEmpty ? null : _submit,
               child: Text(widget.folder == null ? 'Create folder' : 'Save'),
             ),

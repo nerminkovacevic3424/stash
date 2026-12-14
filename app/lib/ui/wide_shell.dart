@@ -68,7 +68,12 @@ class _WideShellState extends State<WideShell> {
             color: scheme.surfaceContainerLow,
             child: ListenableBuilder(
               listenable: Listenable.merge([store, store.social]),
-              builder: (context, _) => _sidebar(context),
+              builder: (context, _) => SidebarMenu(
+                store: store,
+                current: _current ?? 'home',
+                onOpen: _open,
+                actionContext: () => _navContext,
+              ),
             ),
           ),
         ),
@@ -78,10 +83,33 @@ class _WideShellState extends State<WideShell> {
     );
   }
 
-  Widget _sidebar(BuildContext context) {
+}
+
+/// The app's menu: views, chats, shared folders and your folders. The
+/// sidebar on wide windows, and the ☰ drawer on phones (as on the website).
+class SidebarMenu extends StatelessWidget {
+  const SidebarMenu({
+    super.key,
+    required this.store,
+    required this.current,
+    required this.onOpen,
+    required this.actionContext,
+  });
+  final Store store;
+
+  /// Which entry is showing ('home', 'folder:<id>', …).
+  final String current;
+
+  /// Opens a screen; `key` says which entry was picked.
+  final void Function(String key, Widget Function() screen) onOpen;
+
+  /// Where dialogs (add a link, new folder) open.
+  final BuildContext? Function() actionContext;
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final current = _current ?? 'home';
     final folders = [
       for (final f in store.folders)
         if (!f.isUnsorted || f.count > 0) f,
@@ -93,7 +121,7 @@ class _WideShellState extends State<WideShell> {
           leading: Icon(icon, size: 20, color: color ?? scheme.onSurfaceVariant),
           label: label,
           count: count,
-          onTap: () => _open(key, screen),
+          onTap: () => onOpen(key, screen),
         );
 
     return SafeArea(
@@ -119,7 +147,7 @@ class _WideShellState extends State<WideShell> {
             child: FilledButton.icon(
               style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
               onPressed: () {
-                final c = _navContext;
+                final c = actionContext();
                 if (c != null) addLinkFlow(c, store);
               },
               icon: const Icon(Icons.add_link_rounded),
@@ -183,7 +211,7 @@ class _WideShellState extends State<WideShell> {
                       leading: SizedBox(width: 20, child: Text(f.emoji, style: const TextStyle(fontSize: 16))),
                       label: f.name,
                       count: f.count,
-                      onTap: () => _open(
+                      onTap: () => onOpen(
                         'shared:${f.ownerId}/${f.folderId}',
                         () => SharedFolderScreen(store: store, ownerId: f.ownerId, folderId: f.folderId),
                       ),
@@ -205,7 +233,7 @@ class _WideShellState extends State<WideShell> {
                       TextButton.icon(
                         style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                         onPressed: () async {
-                          final c = _navContext;
+                          final c = actionContext();
                           if (c == null) return;
                           final folder = await createFolderFlow(c, store);
                           if (folder != null) _openFolder(folder);
@@ -243,8 +271,9 @@ class _WideShellState extends State<WideShell> {
     );
   }
 
-  void _openFolder(Folder f) => _open('folder:${f.id}', () => FolderScreen(store: store, folderId: f.id));
+  void _openFolder(Folder f) => onOpen('folder:${f.id}', () => FolderScreen(store: store, folderId: f.id));
 }
+
 
 class _SidebarItem extends StatelessWidget {
   const _SidebarItem({

@@ -7,6 +7,7 @@ import '../models.dart';
 import 'post_card.dart';
 import 'post_details.dart';
 import 'widgets.dart';
+import 'theme.dart';
 
 final _rng = Random();
 
@@ -127,7 +128,7 @@ class _SurpriseSheetState extends State<_SurpriseSheet> {
               ),
             ),
             const SizedBox(height: 20),
-            FilledButton.icon(
+            FilledButton.icon(style: fullWidthButton, 
               onPressed: () {
                 Navigator.pop(context);
                 openPost(widget.parent, widget.store, post);

@@ -470,12 +470,69 @@ class Social extends ChangeNotifier {
     return ([for (final m in (j['messages'] as List)) Message.fromJson(m as Map<String, dynamic>)], j['more'] == true);
   }
 
+  // Typing bubbles: who is writing in each chat, and until when.
+  final Map<String, Map<String, ({Person person, DateTime until})>> _typing = {};
+  final Map<String, DateTime> _typingSentAt = {};
+  Timer? _typingTimer;
+
+  /// People writing in a chat right now (not you).
+  List<Person> typingIn(String conversationId) {
+    final now = DateTime.now();
+    return [
+      for (final t in (_typing[conversationId] ?? const {}).values)
+        if (t.until.isAfter(now)) t.person,
+    ];
+  }
+
+  /// Call as the user types; tells the others at most every 3 seconds.
+  void sendTyping(String conversationId) {
+    final now = DateTime.now();
+    final last = _typingSentAt[conversationId];
+    if (last != null && now.difference(last) < const Duration(seconds: 3)) return;
+    _typingSentAt[conversationId] = now;
+    unawaited(call('/v1/chat/typing', body: {'conversationId': conversationId}).then((_) {}, onError: (_) {}));
+  }
+
+  void _setTyping(String conversationId, String userId, Person? person) {
+    final map = _typing.putIfAbsent(conversationId, () => {});
+    if (person != null) {
+      map[userId] = (person: person, until: DateTime.now().add(const Duration(seconds: 6)));
+    } else if (map.remove(userId) == null) {
+      return;
+    }
+    _sweepTyping();
+    notifyListeners();
+  }
+
+  // Hides bubbles whose typing events stopped coming.
+  void _sweepTyping() {
+    _typingTimer?.cancel();
+    DateTime? next;
+    for (final map in _typing.values) {
+      for (final t in map.values) {
+        if (next == null || t.until.isBefore(next)) next = t.until;
+      }
+    }
+    if (next == null) return;
+    _typingTimer = Timer(next.difference(DateTime.now()) + const Duration(milliseconds: 20), () {
+      final now = DateTime.now();
+      for (final map in _typing.values) {
+        map.removeWhere((_, t) => !t.until.isAfter(now));
+      }
+      _typing.removeWhere((_, map) => map.isEmpty);
+      _sweepTyping();
+      notifyListeners();
+    });
+  }
+
   Future<Message> send(
     String conversationId, {
     String? text,
     Map<String, Object?>? attachment,
     required String clientId,
   }) async {
+    // The next keystroke announces typing again straight away.
+    _typingSentAt.remove(conversationId);
     final j = await call(
       '/v1/chat/send',
       body: {'conversationId': conversationId, 'text': ?text, 'attachment': ?attachment, 'clientId': clientId},
@@ -540,6 +597,9 @@ class Social extends ChangeNotifier {
     conversations = const [];
     shared = const [];
     sharedByMe = const {};
+    _typing.clear();
+    _typingSentAt.clear();
+    _typingTimer?.cancel();
     publicMine = const {};
     blocked = const [];
     loaded = false;
@@ -622,8 +682,14 @@ class Social extends ChangeNotifier {
         unawaited(refresh());
       case 'friends':
         unawaited(refreshFriends().catchError((_) {}));
+      case 'typing':
+        final person = Person.maybe(data['user']);
+        if (person != null && person.id != me) _setTyping(data['conversationId'] as String, person.id, person);
       case 'message':
         final m = Message.fromJson(data['message'] as Map<String, dynamic>);
+        // Their message arrived, so they stopped writing it.
+        final senderId = m.sender?.id;
+        if (senderId != null) _setTyping(m.conversationId, senderId, null);
         final c = conversations.where((x) => x.id == m.conversationId).firstOrNull;
         if (c != null && !m.deleted && (c.lastMessage == null || c.lastMessage!.id <= m.id)) {
           final mine = m.sender?.id == me;
@@ -652,6 +718,7 @@ class Social extends ChangeNotifier {
 
   @override
   void dispose() {
+    _typingTimer?.cancel();
     disconnect();
     _events.close();
     super.dispose();

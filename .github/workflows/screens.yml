@@ -1,0 +1,35 @@
+name: App screenshots
+
+# Renders the phone app's screens (test_screens/screens_test.dart) and commits
+# the pictures to test_screens/shots on the branch it ran on, for design review.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Emoji font for the pictures
+        run: sudo apt-get install -y fonts-noto-color-emoji
+      - run: flutter pub get
+      - name: Render screens
+        run: flutter test test_screens/screens_test.dart --update-goldens
+      - name: Commit pictures
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add test_screens/shots
+          if git diff --cached --quiet; then echo "No changes"; exit 0; fi
+          git commit -m "Update app screenshots"
+          git push

@@ -8,6 +8,7 @@ import '../services/reminders.dart';
 import 'folder_screen.dart';
 import 'post_card.dart';
 import 'widgets.dart';
+import 'theme.dart';
 
 /// Everything about one saved post, with its actions: the cover, who posted
 /// it, the AI summary, the original caption, your note.
@@ -242,7 +243,7 @@ class _PostDetails extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 18),
-            FilledButton.icon(
+            FilledButton.icon(style: fullWidthButton, 
               onPressed: () => onAction(PostAction.open),
               icon: const Icon(Icons.open_in_new_rounded, size: 20),
               label: Text(post.platform == Platform2.other ? 'Open link' : 'Open in ${post.platform.label}'),

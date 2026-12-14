@@ -362,6 +362,19 @@ void main() {
   testWidgets('home', (t) => shot(t, 'home_light', (_, store) async => HomeScreen(store: store)));
 
   testWidgets(
+    'home menu',
+    (t) => shot(
+      t,
+      'home_menu',
+      (_, store) async => HomeScreen(store: store),
+      brightness: Brightness.dark,
+      after: () async {
+        await t.tap(find.byTooltip('Menu'));
+      },
+    ),
+  );
+
+  testWidgets(
     'home wide',
     (t) => shot(t, 'home_wide', (_, store) async => HomeScreen(store: store), size: const Size(1280, 800), wide: true),
   );

@@ -30,7 +30,8 @@ class _Shell extends StatelessWidget {
       backgroundColor: theme.bottomSheetTheme.backgroundColor,
       surfaceTintColor: Colors.transparent,
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+      // Like the website's dialogs: 16px corners, a thin border.
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: scheme.outlineVariant)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
         child: SingleChildScrollView(
@@ -45,7 +46,7 @@ class _Shell extends StatelessWidget {
                   height: 48,
                   decoration: BoxDecoration(
                     color: tone.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(icon, color: tone, size: 24),
                 ),
@@ -61,13 +62,12 @@ class _Shell extends StatelessWidget {
               ],
               if (body != null) ...[const SizedBox(height: 16), body!],
               const SizedBox(height: 24),
-              Row(
-                children: [
-                  for (var i = 0; i < actions.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 12),
-                    Expanded(child: actions[i]),
-                  ],
-                ],
+              // Buttons on the right, as on the website.
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
+                children: actions,
               ),
             ],
           ),
@@ -78,15 +78,16 @@ class _Shell extends StatelessWidget {
 }
 
 ButtonStyle _quiet(BuildContext context) => FilledButton.styleFrom(
-  minimumSize: const Size.fromHeight(50),
+  minimumSize: const Size(80, 40),
   backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
   foregroundColor: Theme.of(context).colorScheme.onSurface,
+  side: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
 );
 
 ButtonStyle _action(BuildContext context, bool destructive) {
   final scheme = Theme.of(context).colorScheme;
   return FilledButton.styleFrom(
-    minimumSize: const Size.fromHeight(50),
+    minimumSize: const Size(80, 40),
     backgroundColor: destructive ? scheme.error : scheme.primary,
     foregroundColor: destructive ? scheme.onError : scheme.onPrimary,
   );

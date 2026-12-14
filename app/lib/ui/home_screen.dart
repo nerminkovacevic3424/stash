@@ -9,27 +9,22 @@ import '../data/store.dart';
 import '../models.dart';
 import '../services/link_parser.dart';
 import '../share/share_sheet.dart';
-import 'account_screen.dart';
-import 'backup_screen.dart';
 import 'clipboard_offer.dart';
 import 'dialogs.dart';
 import 'folder_screen.dart';
 import 'folder_sheets.dart';
-import 'logo.dart';
 import 'post_details.dart';
 import 'post_card.dart';
 import 'reorder_screen.dart';
 import 'search_screen.dart';
 import 'surprise.dart';
 import 'theme.dart';
-import 'tidy_screen.dart';
 import 'widgets.dart';
 import 'wide_shell.dart';
 import '../services/social.dart' show inviteCodeIn;
 import 'social/chats_screen.dart';
 import 'social/friends_screen.dart';
 import 'social/shared_screens.dart';
-import 'social/explore_screen.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key, required this.store});
@@ -97,15 +92,21 @@ class HomeScreen extends StatelessWidget {
         ];
         final empty = total == 0 && visible.isEmpty;
 
+        final wide = MediaQuery.sizeOf(context).width >= wideLayoutWidth;
+        final hour = DateTime.now().hour;
+        final greeting = hour < 5
+            ? 'Good evening'
+            : hour < 12
+            ? 'Good morning'
+            : hour < 18
+            ? 'Good afternoon'
+            : 'Good evening';
+        final first = (store.auth.user?.name ?? '').trim().split(RegExp(r'\s+')).first;
+        final folderCount = folders.where((f) => !f.isUnsorted).length;
+
         return Scaffold(
-          // On wide windows the sidebar has its own Add button.
-          floatingActionButton: MediaQuery.sizeOf(context).width >= wideLayoutWidth
-              ? null
-              : FloatingActionButton.extended(
-                  onPressed: () => addLinkFlow(context, store),
-                  icon: const Icon(Icons.add_link_rounded),
-                  label: const Text('Add a link'),
-                ),
+          // Phones get the website's ☰ menu; wide windows have the sidebar.
+          drawer: wide ? null : AppDrawer(store: store, host: context),
           body: SafeArea(
             bottom: false,
             child: RefreshIndicator(
@@ -118,94 +119,79 @@ class HomeScreen extends StatelessWidget {
                 slivers: [
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 12, 8, 0),
+                      padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
                       child: Row(
                         children: [
-                          const StashLogo(size: 44),
-                          const SizedBox(width: 14),
+                          if (!wide)
+                            Builder(
+                              builder: (context) => ListenableBuilder(
+                                listenable: store.social,
+                                builder: (context, _) => IconButton(
+                                  tooltip: 'Menu',
+                                  icon: Badge(
+                                    isLabelVisible: store.social.requests > 0,
+                                    smallSize: 8,
+                                    child: const Icon(Icons.menu_rounded),
+                                  ),
+                                  onPressed: () => Scaffold.of(context).openDrawer(),
+                                ),
+                              ),
+                            )
+                          else
+                            const SizedBox(width: 16),
+                          const SizedBox(width: 4),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'Swoopsy',
-                                  style: theme.textTheme.headlineLarge?.copyWith(
-                                    fontWeight: FontWeight.w800,
-                                    letterSpacing: -0.8,
-                                  ),
+                                  first.isEmpty ? greeting : '$greeting, $first',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.headlineSmall,
                                 ),
-                                if (!empty)
-                                  Text(
-                                    '$total saved ${total == 1 ? 'post' : 'posts'}',
-                                    style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
-                                  ),
+                                Text(
+                                  empty
+                                      ? 'Save videos and posts from any app'
+                                      : '$total ${total == 1 ? 'post' : 'posts'} in $folderCount ${folderCount == 1 ? 'folder' : 'folders'}',
+                                  style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
+                                ),
                               ],
                             ),
+                          ),
+                          IconButton(
+                            tooltip: 'Search',
+                            icon: const Icon(Icons.search_rounded),
+                            onPressed: () => _push(context, SearchScreen(store: store)),
                           ),
                           if (store.auth.hasAccount)
                             ListenableBuilder(
                               listenable: store.social,
-                              builder: (context, _) => Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    tooltip: 'Explore',
-                                    icon: const Icon(Icons.explore_outlined),
-                                    onPressed: () => _push(context, ExploreScreen(store: store)),
-                                  ),
-                                  IconButton(
-                                    tooltip: 'Friends',
-                                    icon: Badge(
-                                      isLabelVisible: store.social.requests > 0,
-                                      label: Text('${store.social.requests}'),
-                                      child: const Icon(Icons.people_outline_rounded),
-                                    ),
-                                    onPressed: () => _push(context, FriendsScreen(store: store)),
-                                  ),
-                                  IconButton(
-                                    tooltip: 'Chats',
-                                    icon: Badge(
-                                      isLabelVisible: store.social.unread > 0,
-                                      label: Text('${store.social.unread}'),
-                                      child: const Icon(Icons.chat_bubble_outline_rounded),
-                                    ),
-                                    onPressed: () => _push(context, ChatsScreen(store: store)),
-                                  ),
-                                ],
+                              builder: (context, _) => IconButton(
+                                tooltip: 'Chats',
+                                icon: Badge(
+                                  isLabelVisible: store.social.unread > 0,
+                                  label: Text('${store.social.unread}'),
+                                  child: const Icon(Icons.chat_bubble_outline_rounded),
+                                ),
+                                onPressed: () => _push(context, ChatsScreen(store: store)),
                               ),
                             ),
-                          PopupMenuButton<String>(
-                            tooltip: 'More',
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                            onSelected: (v) => _push(context, switch (v) {
-                              'reorder' => ReorderScreen(store: store),
-                              'tidy' => TidyScreen(store: store),
-                              'backup' => BackupScreen(store: store),
-                              _ => AccountScreen(store: store),
-                            }),
-                            itemBuilder: (_) => const [
-                              PopupMenuItem(value: 'tidy', child: Text('Tidy up with AI')),
-                              PopupMenuItem(value: 'reorder', child: Text('Reorder folders')),
-                              PopupMenuItem(value: 'backup', child: Text('Backup and restore')),
-                              PopupMenuItem(value: 'account', child: Text('Settings')),
-                            ],
-                          ),
                         ],
                       ),
                     ),
                   ),
-                  if (!empty)
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
-                        child: _SearchPill(onTap: () => _push(context, SearchScreen(store: store))),
-                      ),
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+                      child: _PasteBox(onTap: () => addLinkFlow(context, store)),
                     ),
+                  ),
                   SliverToBoxAdapter(child: ClipboardOffer(store: store)),
                   if (store.samples > 0)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                         child: _ExamplesBanner(
                           onRemove: () async {
                             await store.mutate(() => removeSamples(store.repo));
@@ -216,32 +202,27 @@ class HomeScreen extends StatelessWidget {
                   if (!empty)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                         child: Row(
                           children: [
                             Expanded(
                               child: _QuickTile(
-                                icon: Icons.grid_view_rounded,
                                 label: 'All posts',
                                 count: store.total,
                                 onTap: () => _push(context, FolderScreen(store: store)),
                               ),
                             ),
-                            const SizedBox(width: 10),
+                            const SizedBox(width: 8),
                             Expanded(
                               child: _QuickTile(
-                                icon: Icons.visibility_outlined,
-                                iconColor: const Color(0xFFF76B15),
                                 label: 'To watch',
                                 count: store.unwatched,
                                 onTap: () => _push(context, FolderScreen(store: store, unwatchedOnly: true)),
                               ),
                             ),
-                            const SizedBox(width: 10),
+                            const SizedBox(width: 8),
                             Expanded(
                               child: _QuickTile(
-                                icon: Icons.favorite_rounded,
-                                iconColor: const Color(0xFFE5484D),
                                 label: 'Favorites',
                                 count: store.favorites,
                                 onTap: () => _push(context, FolderScreen(store: store, favoritesOnly: true)),
@@ -254,28 +235,8 @@ class HomeScreen extends StatelessWidget {
                   if (!empty && store.unwatched > 0)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                         child: _SurpriseCard(count: store.unwatched, onTap: () => surpriseMe(context, store)),
-                      ),
-                    ),
-                  if (!empty && store.tags.length >= 3)
-                    SliverToBoxAdapter(
-                      child: SizedBox(
-                        height: 52,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
-                          itemCount: store.tags.length,
-                          separatorBuilder: (_, _) => const SizedBox(width: 8),
-                          itemBuilder: (context, i) {
-                            final tag = store.tags[i];
-                            return ActionChip(
-                              label: Text('#${tag.key}  ${tag.value}'),
-                              visualDensity: VisualDensity.compact,
-                              onPressed: () => _push(context, FolderScreen(store: store, tag: tag.key)),
-                            );
-                          },
-                        ),
                       ),
                     ),
                   if (empty)
@@ -288,14 +249,76 @@ class HomeScreen extends StatelessWidget {
                       ),
                     )
                   else ...[
-                    if (store.recent.length >= 3) ...[
-                      const SliverToBoxAdapter(child: _SectionHeader('Recently saved')),
+                    SliverToBoxAdapter(
+                      child: _SectionHeader(
+                        'Folders',
+                        trailing: TextButton.icon(
+                          style: TextButton.styleFrom(foregroundColor: scheme.onSurfaceVariant),
+                          onPressed: () => createFolderFlow(context, store),
+                          icon: const Icon(Icons.add_rounded, size: 18),
+                          label: const Text('New folder'),
+                        ),
+                      ),
+                    ),
+                    SliverPadding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      sliver: SliverGrid.builder(
+                        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: 220,
+                          mainAxisSpacing: 12,
+                          crossAxisSpacing: 12,
+                          childAspectRatio: 0.92,
+                        ),
+                        itemCount: visible.length + 1,
+                        itemBuilder: (context, i) => i == visible.length
+                            ? _NewFolderTile(onTap: () => createFolderFlow(context, store))
+                            : _FolderTile(
+                                folder: visible[i],
+                                onTap: () => _push(context, FolderScreen(store: store, folderId: visible[i].id)),
+                                onLongPress: () => _folderActions(context, visible[i]),
+                              ),
+                      ),
+                    ),
+                    SliverToBoxAdapter(child: SharedWithMeStrip(store: store)),
+                    if (store.tags.isNotEmpty) ...[
+                      const SliverToBoxAdapter(child: _SectionHeader('Topics')),
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final tag in store.tags.take(12))
+                                _TopicChip(
+                                  tag: tag.key,
+                                  count: tag.value,
+                                  onTap: () => _push(context, FolderScreen(store: store, tag: tag.key)),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (store.recent.isNotEmpty) ...[
+                      SliverToBoxAdapter(
+                        child: _SectionHeader(
+                          'Recently saved',
+                          trailing: TextButton(
+                            onPressed: () => _push(context, FolderScreen(store: store)),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [Text('See all'), SizedBox(width: 4), Icon(Icons.arrow_forward_rounded, size: 16)],
+                            ),
+                          ),
+                        ),
+                      ),
                       SliverToBoxAdapter(
                         child: SizedBox(
-                          height: 150,
+                          height: 178,
                           child: ListView.separated(
                             scrollDirection: Axis.horizontal,
-                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
                             itemCount: store.recent.length,
                             separatorBuilder: (_, _) => const SizedBox(width: 10),
                             itemBuilder: (context, i) => _RecentTile(store: store, post: store.recent[i]),
@@ -303,35 +326,7 @@ class HomeScreen extends StatelessWidget {
                         ),
                       ),
                     ],
-                    SliverToBoxAdapter(child: SharedWithMeStrip(store: store)),
-                    SliverToBoxAdapter(
-                      child: _SectionHeader(
-                        'Folders',
-                        trailing: TextButton.icon(
-                          onPressed: () => createFolderFlow(context, store),
-                          icon: const Icon(Icons.add_rounded, size: 18),
-                          label: const Text('New'),
-                        ),
-                      ),
-                    ),
-                    SliverPadding(
-                      // Room at the bottom so the Add button never covers the last row.
-                      padding: EdgeInsets.fromLTRB(20, 0, 20, 96 + MediaQuery.paddingOf(context).bottom),
-                      sliver: SliverGrid.builder(
-                        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                          maxCrossAxisExtent: 240,
-                          mainAxisSpacing: 20,
-                          crossAxisSpacing: 16,
-                          childAspectRatio: 0.84,
-                        ),
-                        itemCount: visible.length,
-                        itemBuilder: (context, i) => _FolderTile(
-                          folder: visible[i],
-                          onTap: () => _push(context, FolderScreen(store: store, folderId: visible[i].id)),
-                          onLongPress: () => _folderActions(context, visible[i]),
-                        ),
-                      ),
-                    ),
+                    SliverToBoxAdapter(child: SizedBox(height: 32 + MediaQuery.paddingOf(context).bottom)),
                   ],
                 ],
               ),
@@ -394,7 +389,7 @@ Future<void> saveLinkText(BuildContext context, Store store, String text) async 
   unawaited(store.background());
 }
 
-/// "Can't decide? Pick one for me" — opens a random unwatched post.
+/// The website's gradient "Pick something to watch for me" card.
 class _SurpriseCard extends StatelessWidget {
   const _SurpriseCard({required this.count, required this.onTap});
   final int count;
@@ -403,44 +398,40 @@ class _SurpriseCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
     return Semantics(
       button: true,
       label: 'Pick something to watch for me',
       child: Material(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(radiusLg),
         clipBehavior: Clip.antiAlias,
         child: Ink(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(colors: [scheme.primaryContainer, scheme.tertiaryContainer]),
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(colors: [Color(0xFF7C7CF0), Color(0xFF9B59D0)]),
           ),
           child: InkWell(
             onTap: onTap,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+              padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
               child: Row(
                 children: [
-                  Icon(Icons.casino_outlined, color: scheme.onPrimaryContainer),
-                  const SizedBox(width: 12),
+                  const Icon(Icons.shuffle_rounded, color: Colors.white),
+                  const SizedBox(width: 14),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Can\'t decide what to watch?',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: scheme.onPrimaryContainer,
-                          ),
+                          'Pick something to watch for me',
+                          style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700, color: Colors.white),
                         ),
                         Text(
-                          'Let Swoopsy pick one of your $count unwatched saves',
-                          style: theme.textTheme.bodySmall?.copyWith(color: scheme.onPrimaryContainer),
+                          '$count ${count == 1 ? 'post' : 'posts'} waiting to be watched',
+                          style: theme.textTheme.bodySmall?.copyWith(color: Colors.white.withValues(alpha: 0.85)),
                         ),
                       ],
                     ),
                   ),
-                  Icon(Icons.chevron_right_rounded, color: scheme.onPrimaryContainer),
+                  const Icon(Icons.arrow_forward_rounded, color: Colors.white, size: 20),
                 ],
               ),
             ),
@@ -451,10 +442,9 @@ class _SurpriseCard extends StatelessWidget {
   }
 }
 
+/// A number with a label, in a bordered card (All posts, To watch, Favorites).
 class _QuickTile extends StatelessWidget {
-  const _QuickTile({required this.icon, required this.label, required this.count, required this.onTap, this.iconColor});
-  final IconData icon;
-  final Color? iconColor;
+  const _QuickTile({required this.label, required this.count, required this.onTap});
   final String label;
   final int count;
   final VoidCallback onTap;
@@ -462,34 +452,28 @@ class _QuickTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final p = Palette.of(context);
     return Semantics(
       button: true,
       label: '$label, $count',
       child: Material(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(16),
+        color: p.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius), side: BorderSide(color: p.border)),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Icon(icon, size: 20, color: iconColor ?? scheme.primary),
-                    const Spacer(),
-                    Text('$count', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
-                  ],
-                ),
-                const SizedBox(height: 6),
+                Text('$count', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 2),
                 Text(
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelLarge?.copyWith(color: scheme.onSurfaceVariant),
+                  style: theme.textTheme.bodySmall?.copyWith(color: p.text2),
                 ),
               ],
             ),
@@ -500,39 +484,73 @@ class _QuickTile extends StatelessWidget {
   }
 }
 
-class _SearchPill extends StatelessWidget {
-  const _SearchPill({required this.onTap});
+/// "Paste a link to save it…", the website's dashed box at the top of Home.
+class _PasteBox extends StatelessWidget {
+  const _PasteBox({required this.onTap});
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final p = Palette.of(context);
     final scheme = Theme.of(context).colorScheme;
     return Semantics(
       button: true,
-      label: 'Search saved posts',
-      child: Material(
-        color: scheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(16),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            child: Row(
-              children: [
-                Icon(Icons.search_rounded, size: 22, color: scheme.onSurfaceVariant),
-                const SizedBox(width: 12),
-                Text(
-                  'Search, or describe what you want',
-                  style: TextStyle(fontSize: 15, color: scheme.onSurfaceVariant),
-                ),
-              ],
+      label: 'Add a link',
+      child: CustomPaint(
+        painter: _DashedBorder(color: p.borderStrong, radius: radiusLg),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(radiusLg),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(color: p.accent, borderRadius: BorderRadius.circular(10)),
+                    child: Icon(Icons.add_rounded, color: scheme.onPrimary),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Text('Paste a link to save it…', style: TextStyle(fontSize: 15, color: p.text3)),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       ),
     );
   }
+}
+
+/// A dashed rounded outline, like the website's `border: 1px dashed`.
+class _DashedBorder extends CustomPainter {
+  _DashedBorder({required this.color, required this.radius});
+  final Color color;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    final path = Path()
+      ..addRRect(RRect.fromRectAndRadius((Offset.zero & size).deflate(0.5), Radius.circular(radius)));
+    for (final metric in path.computeMetrics()) {
+      for (var d = 0.0; d < metric.length; d += 9) {
+        canvas.drawPath(metric.extractPath(d, d + 5), paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashedBorder old) => old.color != color || old.radius != radius;
 }
 
 class _SectionHeader extends StatelessWidget {
@@ -542,16 +560,13 @@ class _SectionHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 20, 12, 10),
+    padding: const EdgeInsets.fromLTRB(16, 24, 8, 8),
     child: SizedBox(
       height: 36,
       child: Row(
         children: [
           Expanded(
-            child: Text(
-              title,
-              style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700, fontSize: 18),
-            ),
+            child: Text(title, style: Theme.of(context).textTheme.titleMedium?.copyWith(fontSize: 17, fontWeight: FontWeight.w700)),
           ),
           ?trailing,
         ],
@@ -560,35 +575,92 @@ class _SectionHeader extends StatelessWidget {
   );
 }
 
+/// "#pasta 1", a rounded tag chip.
+class _TopicChip extends StatelessWidget {
+  const _TopicChip({required this.tag, required this.count, required this.onTap});
+  final String tag;
+  final int count;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    return Material(
+      color: p.surface,
+      shape: StadiumBorder(side: BorderSide(color: p.border)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          child: Text.rich(
+            TextSpan(
+              children: [
+                TextSpan(text: '#$tag', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.text)),
+                TextSpan(text: '  $count', style: TextStyle(fontSize: 11.5, color: p.text3)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _RecentTile extends StatelessWidget {
   const _RecentTile({required this.store, required this.post});
   final Store store;
   final Post post;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    button: true,
-    label: postTitle(post),
-    child: GestureDetector(
-      onTap: () => openPost(context, store, post),
-      onLongPress: () => showPostDetails(context, store, post),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: SizedBox(
-          width: 112,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              PostImage(url: post.thumbnailUrl, platform: post.platform),
-              Positioned(left: 8, top: 8, child: PlatformBadge(post.platform, size: 22)),
-            ],
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final p = Palette.of(context);
+    return Semantics(
+      button: true,
+      label: postTitle(post),
+      child: SizedBox(
+        width: 150,
+        child: Material(
+          color: p.surface,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius), side: BorderSide(color: p.border)),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => openPost(context, store, post),
+            onLongPress: () => showPostDetails(context, store, post),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AspectRatio(
+                  aspectRatio: 16 / 10,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      PostImage(url: post.thumbnailUrl, platform: post.platform),
+                      Positioned(left: 6, top: 6, child: PlatformBadge(post.platform, size: 20)),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                  child: Text(
+                    postTitle(post),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(color: p.text, height: 1.3),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
+/// A folder as the website shows it: a bordered card with the newest
+/// thumbnails on top, the emoji badge, the name and the count.
 class _FolderTile extends StatelessWidget {
   const _FolderTile({required this.folder, required this.onTap, required this.onLongPress});
   final Folder folder;
@@ -598,51 +670,135 @@ class _FolderTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final p = Palette.of(context);
     return Semantics(
       button: true,
       label: '${folder.name}, ${folder.count} posts',
-      child: InkWell(
-        borderRadius: BorderRadius.circular(22),
-        onTap: onTap,
-        onLongPress: onLongPress,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(22),
-                child: SizedBox.expand(child: _Cover(folder: folder)),
+      child: Material(
+        color: p.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(radiusLg), side: BorderSide(color: p.border)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          onLongPress: onLongPress,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  fit: StackFit.expand,
+                  children: [
+                    _Cover(folder: folder),
+                    if (folder.covers.isNotEmpty)
+                      Positioned(
+                        left: 10,
+                        bottom: -14,
+                        child: Container(
+                          width: 30,
+                          height: 30,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: p.surface,
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(color: p.border),
+                          ),
+                          child: Text(folder.emoji, style: const TextStyle(fontSize: 15)),
+                        ),
+                      ),
+                  ],
+                ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 10, 4, 0),
-              child: Row(
-                children: [
-                  Text(folder.emoji, style: const TextStyle(fontSize: 16)),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
+              Padding(
+                padding: EdgeInsets.fromLTRB(12, folder.covers.isNotEmpty ? 20 : 10, 12, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
                       folder.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                      style: theme.textTheme.titleSmall,
                     ),
-                  ),
-                ],
+                    Text(
+                      '${folder.count} ${folder.count == 1 ? 'post' : 'posts'}',
+                      style: theme.textTheme.bodySmall?.copyWith(color: p.text3),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 1, 4, 0),
-              child: Text(
-                '${folder.count} ${folder.count == 1 ? 'post' : 'posts'}',
-                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
+}
+
+/// The dashed "New folder" tile at the end of the grid.
+class _NewFolderTile extends StatelessWidget {
+  const _NewFolderTile({required this.onTap});
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(context);
+    return CustomPaint(
+      painter: _DashedBorder(color: p.border, radius: radiusLg),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(radiusLg),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.create_new_folder_outlined, color: p.text3, size: 26),
+              const SizedBox(height: 10),
+              Text('New folder', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: p.text2)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The ☰ menu on phones: the same entries as the website's sidebar.
+class AppDrawer extends StatelessWidget {
+  const AppDrawer({super.key, required this.store, required this.host});
+  final Store store;
+
+  /// The Home screen's context: screens and dialogs open from there, since
+  /// the drawer closes first.
+  final BuildContext host;
+
+  // Safe to call twice (a new folder opens after its dialog closed the menu).
+  static void _close(BuildContext context) {
+    if (context.mounted) Scaffold.maybeOf(context)?.closeDrawer();
+  }
+
+  @override
+  Widget build(BuildContext context) => Drawer(
+    child: ListenableBuilder(
+      listenable: Listenable.merge([store, store.social]),
+      builder: (context, _) => SidebarMenu(
+        store: store,
+        current: 'home',
+        onOpen: (key, screen) {
+          _close(context);
+          if (key == 'home' || !host.mounted) return;
+          Navigator.push(host, MaterialPageRoute<void>(builder: (_) => screen()));
+        },
+        actionContext: () {
+          // Add a link / New folder: close the menu, then ask on Home.
+          _close(context);
+          return host.mounted ? host : null;
+        },
+      ),
+    ),
+  );
 }
 
 /// Collage of the folder's newest thumbnails; the emoji on its color when empty.
@@ -766,7 +922,7 @@ class _EmptyState extends StatelessWidget {
             step('2', 'Choose Add a link and paste it'),
             step('3', 'Save. Swoopsy picks the folder'),
             const SizedBox(height: 12),
-            FilledButton.icon(
+            FilledButton.icon(style: fullWidthButton, 
               onPressed: onAddLink,
               icon: const Icon(Icons.add_link_rounded),
               label: const Text('Add a link'),
@@ -776,7 +932,7 @@ class _EmptyState extends StatelessWidget {
             step('2', 'Tap Share, then choose Swoopsy'),
             step('3', 'Tap Save. Swoopsy picks the folder'),
             const SizedBox(height: 12),
-            FilledButton.tonalIcon(
+            FilledButton.tonalIcon(style: fullWidthButton, 
               onPressed: onCreate,
               icon: const Icon(Icons.add_rounded),
               label: const Text('Create a folder'),

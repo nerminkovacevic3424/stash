@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/auth.dart';
 import 'logo.dart';
+import 'theme.dart';
 
 /// Password field with a show/hide toggle.
 class PasswordField extends StatefulWidget {
@@ -217,7 +218,7 @@ class _SignInScreenState extends State<SignInScreen> with _Submitting {
           ),
         ),
         _ErrorText(error),
-        FilledButton(onPressed: busy ? null : _signIn, child: spinnerOr('Sign in')),
+        FilledButton(style: fullWidthButton, onPressed: busy ? null : _signIn, child: spinnerOr('Sign in')),
         const SizedBox(height: 20),
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -320,7 +321,7 @@ class _SignUpScreenState extends State<SignUpScreen> with _Submitting {
         ),
       ),
       _ErrorText(error),
-      FilledButton(onPressed: busy ? null : _create, child: spinnerOr('Create account')),
+      FilledButton(style: fullWidthButton, onPressed: busy ? null : _create, child: spinnerOr('Create account')),
       const SizedBox(height: 12),
       TextButton(onPressed: () => Navigator.pop(context), child: const Text('I already have an account')),
     ],
@@ -376,7 +377,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> with _Submi
           ),
         ),
         _ErrorText(error),
-        FilledButton(
+        FilledButton(style: fullWidthButton, 
           onPressed: busy ? null : _send,
           child: spinnerOr(_sentTo == null ? 'Send reset link' : 'Send again'),
         ),

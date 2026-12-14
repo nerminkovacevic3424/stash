@@ -234,12 +234,19 @@ class _ChatsScreenState extends State<ChatsScreen> {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontWeight: bold ? FontWeight.w800 : FontWeight.w600),
                         ),
-                        subtitle: Text(
-                          preview(c.lastMessage, social.me),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: bold ? scheme.onSurface : scheme.onSurfaceVariant),
-                        ),
+                        subtitle: social.typingIn(c.id).isNotEmpty
+                            ? Text(
+                                c.isGroup ? '${personName(social.typingIn(c.id).first)} is writing…' : 'writing…',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: scheme.primary, fontStyle: FontStyle.italic),
+                              )
+                            : Text(
+                                preview(c.lastMessage, social.me),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: bold ? scheme.onSurface : scheme.onSurfaceVariant),
+                              ),
                         trailing: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           crossAxisAlignment: CrossAxisAlignment.end,
@@ -679,6 +686,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               ),
+              onChanged: (v) {
+                if (v.trim().isNotEmpty) social.sendTyping(id);
+              },
               onSubmitted: (_) => _sendText(),
             ),
           ),
@@ -696,12 +706,17 @@ class _ConversationScreenState extends State<ConversationScreen> {
   Widget _list(Conversation? c) {
     // Newest at the bottom: a reversed list keeps the view pinned there.
     final items = _messages.reversed.toList();
+    // Someone writing: a bubble with moving dots below the newest message.
+    final typing = social.typingIn(id);
+    final extra = typing.isEmpty ? 0 : 1;
     return ListView.builder(
       controller: _scroll,
       reverse: true,
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-      itemCount: items.length + 1,
+      itemCount: items.length + 1 + extra,
       itemBuilder: (context, i) {
+        if (extra == 1 && i == 0) return TypingBubble(people: typing, group: c?.isGroup == true);
+        i -= extra;
         if (i == items.length) {
           return Padding(
             padding: const EdgeInsets.symmetric(vertical: 16),
@@ -1064,5 +1079,92 @@ class _MembersSheet extends StatelessWidget {
         ),
       );
     },
+  );
+}
+
+/// "Someone is writing": their avatar and a bubble with three moving dots.
+class TypingBubble extends StatefulWidget {
+  const TypingBubble({super.key, required this.people, required this.group});
+  final List<Person> people;
+  final bool group;
+
+  @override
+  State<TypingBubble> createState() => _TypingBubbleState();
+}
+
+class _TypingBubbleState extends State<TypingBubble> with SingleTickerProviderStateMixin {
+  late final _anim = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))..repeat();
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final first = widget.people.first;
+    final still = MediaQuery.disableAnimationsOf(context);
+    final name = widget.people.length == 1 ? personName(first) : '${personName(first)} and ${widget.people.length - 1} more';
+    return Semantics(
+      liveRegion: true,
+      label: '$name is writing',
+      child: Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 2),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            PersonAvatar(person: first, size: 28),
+            const SizedBox(width: 8),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (widget.group)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4, bottom: 2),
+                    child: Text(name, style: Theme.of(context).textTheme.labelSmall),
+                  ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                  decoration: BoxDecoration(color: scheme.surfaceContainerHigh, borderRadius: BorderRadius.circular(18)),
+                  child: AnimatedBuilder(
+                    animation: _anim,
+                    builder: (context, _) => Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var d = 0; d < 3; d++) ...[
+                          if (d > 0) const SizedBox(width: 4),
+                          _dot(scheme, still ? 0 : _lift(_anim.value - d * 0.125)),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // 0..1: how high a dot is at this point of the loop (a quick hop, then rest).
+  double _lift(double t) {
+    final x = t % 1.0;
+    if (x > 0.6) return 0;
+    return x < 0.3 ? x / 0.3 : (0.6 - x) / 0.3;
+  }
+
+  Widget _dot(ColorScheme scheme, double lift) => Transform.translate(
+    offset: Offset(0, -4 * lift),
+    child: Container(
+      width: 7,
+      height: 7,
+      decoration: BoxDecoration(
+        color: scheme.onSurfaceVariant.withValues(alpha: 0.45 + 0.55 * lift),
+        shape: BoxShape.circle,
+      ),
+    ),
   );
 }

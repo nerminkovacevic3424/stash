@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import 'logo.dart';
+import 'theme.dart';
 
 /// Three screens shown once, on first launch. The share menu is how Swoopsy is
 /// used, and nobody finds that by exploring the app.
@@ -129,7 +130,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                 ],
               ),
               const SizedBox(height: 24),
-              FilledButton(onPressed: _next, child: Text(last ? 'Get started' : 'Next')),
+              FilledButton(style: fullWidthButton, onPressed: _next, child: Text(last ? 'Get started' : 'Next')),
             ],
           ),
         ),
