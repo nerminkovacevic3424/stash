@@ -411,7 +411,7 @@ void main() {
       t,
       'surprise',
       (_, store) async => HomeScreen(store: store),
-      after: () => t.tap(find.text('Can\'t decide what to watch?')),
+      after: () => t.tap(find.text('Pick something to watch for me')),
     );
   });
 

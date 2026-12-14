@@ -29,7 +29,11 @@ jobs:
         run: sudo apt-get install -y fonts-noto-color-emoji
       - run: flutter pub get
       - name: Render screens
-        run: flutter test test_screens/screens_test.dart --update-goldens
+        # Keep the pictures that did render even if one screen fails; the
+        # failures are listed at the end of this step.
+        run: flutter test test_screens/screens_test.dart --update-goldens --reporter expanded 2>&1 | tee ../shots.log || true
+      - name: Failed screens
+        run: grep -E "\[E\]|EXCEPTION|The following|Expected|Actual|overflowed|Some tests failed" -A3 ../shots.log | head -80 || true
       - name: Commit pictures
         run: |
           git config user.name "github-actions[bot]"
