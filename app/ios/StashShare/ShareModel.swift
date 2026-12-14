@@ -83,7 +83,10 @@ final class ShareModel: ObservableObject {
             return
         }
         if let m = m, duplicate == nil { checkDuplicate(url: m.url) }
-        if duplicate != nil || suggestion != nil { return }
+        // A fallback shown when the budget ran out (last folder, Unsorted) can
+        // still be replaced by a real answer; anything better ends the work here.
+        if duplicate != nil || userPicked || !(suggestion?.isFallback ?? true) { return }
+        let inBudget = suggestion == nil
 
         var s: Suggestion?
         if let m = m {
@@ -102,9 +105,12 @@ final class ShareModel: ObservableObject {
                 } catch { reachable = false }
             }
         }
-        // Only an answer inside the budget counts as finished; otherwise the
-        // main app's queue retries after the save.
-        pipelineFinished = reachable && suggestion == nil
+        // Saved to the fallback while we were still working: the main app's
+        // queue re-files it (needs_suggestion is set).
+        if savedPostId != nil { return }
+        // Only an answer inside the budget (or a late one that replaced the
+        // fallback) counts as finished; otherwise the main app's queue retries.
+        pipelineFinished = reachable && (inBudget || s != nil)
         settle(s)
     }
 
@@ -119,7 +125,12 @@ final class ShareModel: ObservableObject {
     }
 
     private func settle(_ candidate: Suggestion?) {
-        guard suggestion == nil, duplicate == nil, let store = store else { return }
+        // A real answer that arrives after the budget may still replace the
+        // fallback, as long as the user has neither picked a folder nor saved.
+        let upgrade =
+            candidate != nil && (suggestion?.isFallback ?? false) && !userPicked && stage == .ready
+            && savedPostId == nil
+        guard suggestion == nil || upgrade, duplicate == nil, let store = store else { return }
         deadline?.cancel()
         let s: Suggestion
         if let candidate = candidate {
