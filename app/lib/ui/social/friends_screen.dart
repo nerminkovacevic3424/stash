@@ -54,8 +54,8 @@ Future<void> editUsername(BuildContext context, Store store) async {
       toast(context, err);
       continue;
     }
-    final ok = await guarded(context, () => store.social.setUsername(v.trim().replaceFirst('@', '').toLowerCase()));
-    if (ok != null || !context.mounted) return;
+    final ok = await succeeded(context, () => store.social.setUsername(v.trim().replaceFirst('@', '').toLowerCase()));
+    if (ok || !context.mounted) return;
     // Taken or rejected: the error was shown; ask again.
   }
 }

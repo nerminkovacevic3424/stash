@@ -974,7 +974,7 @@ class _PostPickerState extends State<_PostPicker> {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      subtitle: p.authorName ?? p.author == null ? null : Text(p.authorName ?? '@${p.author}'),
+                      subtitle: (p.authorName ?? p.author) == null ? null : Text(p.authorName ?? '@${p.author}'),
                       onTap: () => Navigator.pop(context, p),
                     ),
                   if (shown.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('No saves match.')),

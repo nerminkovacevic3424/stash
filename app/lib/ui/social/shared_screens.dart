@@ -263,10 +263,8 @@ class _SharedFolderScreenState extends State<SharedFolderScreen> {
       destructive: true,
     );
     if (!ok || !mounted) return;
-    final done = await guarded(context, () => social.leaveShared(widget.ownerId, widget.folderId));
-    if (done != null || !mounted) {
-      if (mounted) Navigator.of(context).pop();
-    }
+    final done = await succeeded(context, () => social.leaveShared(widget.ownerId, widget.folderId));
+    if (done && mounted) Navigator.of(context).pop();
   }
 
   @override
@@ -340,11 +338,11 @@ class _SharedFolderScreenState extends State<SharedFolderScreen> {
                           destructive: true,
                         );
                         if (!ok || !context.mounted) return;
-                        final r = await guarded(
+                        final r = await succeeded(
                           context,
                           () => social.removeFromShared(widget.ownerId, widget.folderId, p.id),
                         );
-                        if (r != null) await _load();
+                        if (r) await _load();
                       },
                     ),
                 ],

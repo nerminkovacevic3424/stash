@@ -88,6 +88,17 @@ Future<T?> guarded<T>(BuildContext context, Future<T> Function() run) async {
   }
 }
 
+/// Like [guarded] for calls with no result: true when it worked.
+Future<bool> succeeded(BuildContext context, Future<void> Function() run) async {
+  try {
+    await run();
+    return true;
+  } catch (e) {
+    if (context.mounted) toast(context, e is SocialError ? e.message : 'Something went wrong. Try again.');
+    return false;
+  }
+}
+
 /// Pick friends (several, or one with [single]).
 Future<List<Person>?> pickFriends(
   BuildContext context,
