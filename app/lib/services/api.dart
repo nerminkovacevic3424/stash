@@ -10,6 +10,21 @@ import 'device_meta.dart';
 /// Thrown when the backend could not be reached (offline, timeout, 5xx).
 class Unreachable implements Exception {}
 
+/// The backend answered with an error meant for the user (wrong password,
+/// expired link…). [message] can be shown as is.
+class ApiError implements Exception {
+  const ApiError(this.status, this.message, [this.code]);
+  final int status;
+  final String message;
+  final String? code;
+
+  /// The session is no longer valid (signed out elsewhere, password changed).
+  bool get signedOut => status == 401;
+
+  @override
+  String toString() => 'ApiError($status, $message)';
+}
+
 /// kv key holding a server address entered in Settings.
 const backendUrlKey = 'backend_url';
 
@@ -58,6 +73,47 @@ class Api {
     if (res.statusCode != 200) return null;
     final json = jsonDecode(utf8.decode(res.bodyBytes));
     return json is Map<String, dynamic> ? json : null;
+  }
+
+  /// A JSON call to the accounts and sync API. Throws [Unreachable] when the
+  /// server cannot be reached and [ApiError] when it says no.
+  Future<Map<String, dynamic>> call(
+    String path, {
+    Map<String, Object?>? body,
+    String? token,
+    bool get = false,
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    final uri = Uri.parse('$_base$path');
+    final headers = {
+      'content-type': 'application/json',
+      if (Config.appKey.isNotEmpty) 'x-app-key': Config.appKey,
+      'authorization': ?(token == null ? null : 'Bearer $token'),
+    };
+    final http.Response res;
+    try {
+      res =
+          await (get
+                  ? _client.get(uri, headers: headers)
+                  : _client.post(uri, headers: headers, body: jsonEncode(body ?? const {})))
+              .timeout(timeout);
+    } catch (_) {
+      throw Unreachable();
+    }
+    Object? json;
+    try {
+      json = jsonDecode(utf8.decode(res.bodyBytes));
+    } catch (_) {}
+    final map = json is Map<String, dynamic> ? json : const <String, dynamic>{};
+    if (res.statusCode == 200 && json is Map<String, dynamic>) return json;
+    // A 5xx without a message, or an HTML error page from a proxy: the server is not really there.
+    if (res.statusCode >= 500 && map['code'] == null) throw Unreachable();
+    final message = map['error'];
+    throw ApiError(
+      res.statusCode,
+      message is String && message.isNotEmpty ? message : 'Something went wrong (${res.statusCode}). Try again.',
+      map['code'] as String?,
+    );
   }
 
   /// Resolves short links and fetches the preview: from the phone first

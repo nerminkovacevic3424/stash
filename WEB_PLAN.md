@@ -11,8 +11,8 @@ Stash runs in a browser from the same Flutter code as the Android app. The built
   without a cover or caption on the web.
 - **Reminders, the home screen widget, opening posts in the platform's app**: phone only. On the
   web, "Open" opens the post in a new tab.
-- **Data**: stored in this browser (SQLite compiled to WebAssembly). It is a separate library from
-  the phone's; nothing syncs until real accounts and a database exist.
+- **Data**: stored in this browser (SQLite compiled to WebAssembly) and synced with the phone
+  through the signed-in account. Without an account it stays in this browser only.
 
 ## Rebuilding after a change
 

@@ -9,7 +9,6 @@ import 'data/store.dart';
 import 'services/api.dart';
 import 'services/reminders.dart';
 import 'services/sounds.dart';
-import 'services/sync.dart';
 import 'share/share_sheet.dart';
 import 'ui/auth_screens.dart';
 import 'ui/home_screen.dart';
@@ -25,9 +24,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final repo = await Repo.open();
   final store = Store(repo, backendUrl: await repo.kv(backendUrlKey));
-  // Independent: read the library while the sync client starts up.
-  await Future.wait([SyncService.init(), store.reload(), SaveSound.load(repo)]);
-  await store.auth.load();
+  await Future.wait([store.reload(), SaveSound.load(repo), store.auth.load()]);
   // People who already have saves do not need the tour.
   final onboarded = await repo.kv(_onboardedKey) != null || store.total > 0;
   runApp(StashApp(store: store, showOnboarding: !onboarded));
@@ -60,6 +57,8 @@ class StashApp extends StatefulWidget {
 class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
   final _navigator = GlobalKey<NavigatorState>();
   StreamSubscription<List<ConnectivityResult>>? _connectivity;
+  Timer? _syncTimer;
+  bool _foreground = true;
   late bool _onboarding = widget.showOnboarding;
 
   Store get store => widget.store;
@@ -72,6 +71,12 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
     _wakeAndWork();
     _connectivity = Connectivity().onConnectivityChanged.listen((results) {
       if (results.any((r) => r != ConnectivityResult.none)) unawaited(store.background());
+    });
+
+    // Picks up saves made on other devices (the web app, another phone)
+    // while this one stays open.
+    _syncTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (_foreground && store.auth.hasAccount) unawaited(store.background());
     });
 
     // Tapping a reminder opens that post's details.
@@ -92,6 +97,8 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
 
   void _onAuthChanged() {
     setState(() {});
+    // A new account may have brought a different library with it.
+    unawaited(store.reload().then((_) => store.background()));
     _askForNotificationsOnce();
   }
 
@@ -121,8 +128,10 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // The share sheet writes from another process while we are in the
     // background, so re-read on every return and finish any queued work.
+    _foreground = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.resumed) {
       unawaited(store.reload().then((_) => _wakeAndWork()));
+      unawaited(store.auth.refresh());
     }
   }
 
@@ -131,6 +140,7 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     store.auth.removeListener(_onAuthChanged);
     _connectivity?.cancel();
+    _syncTimer?.cancel();
     super.dispose();
   }
 

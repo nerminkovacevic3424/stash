@@ -1,8 +1,8 @@
 import 'package:sqflite/sqflite.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../config.dart';
 import '../data/repo.dart';
+import 'api.dart';
+import 'auth.dart';
 
 const _folderCols = ['id', 'name', 'emoji', 'color', 'sort_order', 'created_at', 'updated_at'];
 const _postCols = [
@@ -26,70 +26,96 @@ const _postCols = [
   'updated_at',
 ];
 
-/// Optional multi-device sync through Supabase (see supabase/schema.sql).
+/// Keeps the library in step across the phone, the web app and any other
+/// device signed in to the same account, through the Swoopsy server
+/// (backend/lib/sync.js).
 ///
 /// Local SQLite stays the source of truth. Each sync pulls rows changed on the
-/// server since the last cursor, keeps whichever copy has the newer
-/// `updated_at` (last write wins, deletes are tombstones), then pushes rows
-/// flagged `dirty`.
+/// server since the last cursor (a server sequence number), keeps whichever
+/// copy has the newer `updated_at` (last write wins, deletes are tombstones),
+/// then pushes rows flagged `dirty`.
 class SyncService {
-  SyncService(this.repo);
+  SyncService(this.repo, this.api, this.auth);
   final Repo repo;
-  bool _busy = false;
+  final Api api;
+  final Auth auth;
+  Future<bool>? _running;
 
-  bool get enabled => Config.syncConfigured;
-  SupabaseClient get _c => Supabase.instance.client;
-  User? get user => enabled ? _c.auth.currentUser : null;
+  static const _ownerKey = 'sync_uid';
 
-  static Future<void> init() async {
-    if (Config.syncConfigured) {
-      await Supabase.initialize(url: Config.supabaseUrl, publishableKey: Config.supabaseKey);
-    }
+  bool get enabled => auth.hasAccount;
+
+  /// Called on sign-in, before the library is shown. Decides what happens
+  /// to the library already on this device:
+  ///
+  /// * never synced (a guest library, or one from before accounts): it is
+  ///   kept and uploaded into the account on the next sync;
+  /// * synced with this same account before: kept, sync carries on;
+  /// * belongs to another account: cleared, then this account's is downloaded.
+  Future<void> adopt(String userId) async {
+    final owner = await repo.kv(_ownerKey);
+    if (owner == userId) return;
+    if (owner != null) await clearLibrary();
+    await repo.db.update('folders', {'dirty': 1});
+    await repo.db.update('posts', {'dirty': 1});
+    await repo.setKv(_ownerKey, userId);
   }
 
-  Future<void> signIn(String email, String password) => _c.auth.signInWithPassword(email: email, password: password);
-
-  /// Returns false when the project requires e-mail confirmation first.
-  Future<bool> signUp(String email, String password) async =>
-      (await _c.auth.signUp(email: email, password: password)).session != null;
-
-  Future<void> signOut() => _c.auth.signOut();
-
-  /// Returns true when local data changed. Throws on network/auth errors.
-  Future<bool> sync() async {
-    final uid = user?.id;
-    if (uid == null || _busy) return false;
-    _busy = true;
-    try {
-      if (await repo.kv('sync_uid') != uid) {
-        // First sync for this account on this device: upload everything.
-        await repo.db.update('folders', {'dirty': 1});
-        await repo.db.update('posts', {'dirty': 1});
-        await repo.setKv('sync_uid', uid);
+  /// Removes the library from this device (sign-out, deleted account).
+  Future<void> clearLibrary() async {
+    await repo.db.transaction((t) async {
+      for (final table in const ['posts', 'folders', 'author_rules', 'keyword_rules']) {
+        await t.delete(table);
       }
+      await t.delete('kv', where: "key LIKE 'sync\\_%' ESCAPE '\\' OR key IN ('sample_posts', 'last_folder')");
+      await t.execute(schema.last); // the Unsorted folder
+    });
+  }
+
+  /// Rows not yet on the server.
+  Future<int> unsynced() async =>
+      Sqflite.firstIntValue(
+        await repo.db.rawQuery(
+          'SELECT (SELECT COUNT(*) FROM posts WHERE dirty = 1) + (SELECT COUNT(*) FROM folders WHERE dirty = 1)',
+        ),
+      ) ??
+      0;
+
+  /// Returns true when local data changed. Throws on network errors; signs
+  /// out if the server no longer accepts the session.
+  ///
+  /// A call made while a sync runs waits for that one instead of starting another.
+  Future<bool> sync() {
+    final uid = auth.user?.id;
+    if (!enabled || uid == null) return Future.value(false);
+    return _running ??= _sync(uid).whenComplete(() => _running = null);
+  }
+
+  Future<bool> _sync(String uid) async {
+    try {
+      if (await repo.kv(_ownerKey) != uid) await adopt(uid);
       var changed = await _pull('folders', uid, _folderCols);
       changed = await _pull('posts', uid, _postCols) || changed;
-      await _push('folders', uid, _folderCols);
-      await _push('posts', uid, _postCols);
-      await repo.setKv('last_sync', DateTime.now().toIso8601String());
+      await _push('folders', _folderCols);
+      await _push('posts', _postCols);
+      await repo.setKv('sync_last', DateTime.now().toIso8601String());
       return changed;
-    } finally {
-      _busy = false;
+    } on ApiError catch (e) {
+      if (e.signedOut) await auth.sessionExpired();
+      rethrow;
     }
   }
 
+  Future<Map<String, dynamic>> _call(String path, Map<String, Object?> body) =>
+      api.call(path, body: body, token: auth.token, timeout: const Duration(seconds: 30));
+
   Future<bool> _pull(String table, String uid, List<String> cols) async {
-    final key = 'sync_cursor_${table}_$uid';
-    final cursor = await repo.kv(key) ?? '1970-01-01T00:00:00Z';
-    var maxSeen = cursor;
+    final key = 'sync_seq_${table}_$uid';
+    var after = int.tryParse(await repo.kv(key) ?? '') ?? 0;
     var changed = false;
-    for (var from = 0; ; from += 500) {
-      final rows = await _c
-          .from(table)
-          .select()
-          .gt('server_updated_at', cursor)
-          .order('server_updated_at')
-          .range(from, from + 499);
+    while (true) {
+      final page = await _call('/v1/sync/pull', {'table': table, 'after': after, 'limit': 500});
+      final rows = (page['rows'] as List).cast<Map<String, dynamic>>();
       // One transaction per page: a first sync of a big library otherwise
       // committed (and flushed to disk) once per row.
       await repo.db.transaction((txn) async {
@@ -97,10 +123,10 @@ class SyncService {
           changed = await _apply(txn, table, remote, cols) || changed;
         }
       });
-      if (rows.isNotEmpty) maxSeen = rows.last['server_updated_at'] as String;
-      if (rows.length < 500) break;
+      after = (page['next'] as num).toInt();
+      await repo.setKv(key, '$after');
+      if (page['more'] != true) break;
     }
-    await repo.setKv(key, maxSeen);
     return changed;
   }
 
@@ -129,14 +155,17 @@ class SyncService {
     return true;
   }
 
-  Future<void> _push(String table, String uid, List<String> cols) async {
+  Future<void> _push(String table, List<String> cols) async {
     final db = repo.db;
     final dirty = await db.query(table, where: 'dirty = 1');
     for (var i = 0; i < dirty.length; i += 200) {
       final chunk = dirty.sublist(i, (i + 200).clamp(0, dirty.length));
-      await _c.from(table).upsert([
-        for (final r in chunk) {for (final c in cols) c: r[c], 'deleted': r['deleted'] == 1, 'user_id': uid},
-      ], onConflict: 'user_id,id');
+      await _call('/v1/sync/push', {
+        'table': table,
+        'rows': [
+          for (final r in chunk) {for (final c in cols) c: r[c], 'deleted': r['deleted'] == 1},
+        ],
+      });
       final b = db.batch();
       for (final r in chunk) {
         // Leave the flag set if the row was edited while the upload ran.
