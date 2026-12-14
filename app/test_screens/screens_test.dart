@@ -536,9 +536,10 @@ void main() {
   });
 
   testWidgets('settings', (t) async {
-    await shot(t, 'settings', (_, store) async {
-      await store.auth.signUp(name: 'Nermin', email: 'nermin@example.com', password: 'secret1');
-      return AccountScreen(store: store);
+    await shot(t, 'settings', (repo, store) async {
+      final s = _withApi(store, repo);
+      await s.auth.signUp(name: 'Nermin', email: 'nermin@example.com', password: 'secret1');
+      return AccountScreen(store: s);
     });
   });
 
