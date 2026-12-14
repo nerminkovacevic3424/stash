@@ -5,7 +5,7 @@ import 'repo.dart';
 
 const _sampleKey = 'sample_posts';
 
-/// A few example folders and posts, so a new library shows what Stash does
+/// A few example folders and posts, so a new library shows what Swoopsy does
 /// before anything has been saved. They link to real Wikipedia pages (which
 /// open fine and have previews) rather than made-up social posts.
 const _samples =

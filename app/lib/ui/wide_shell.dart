@@ -101,7 +101,7 @@ class _WideShellState extends State<WideShell> {
                 const StashLogo(size: 34),
                 const SizedBox(width: 12),
                 Text(
-                  'Stash',
+                  'Swoopsy',
                   style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800, letterSpacing: -0.5),
                 ),
               ],

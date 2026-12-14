@@ -184,7 +184,7 @@ Future<bool> deleteFolderFlow(BuildContext context, Store store, Folder folder) 
           true,
           Icons.delete_outline_rounded,
           'Delete the posts too',
-          'The folder and its $posts are removed from Stash.',
+          'The folder and its $posts are removed from Swoopsy.',
           destructive: true,
         ),
       ],
@@ -232,7 +232,7 @@ Future<Folder?> pickFolder(BuildContext context, Store store, {String? currentId
 );
 
 /// Sends a folder as a message: its name, then each post's description and
-/// link. Pasting or sharing that message into Stash recreates the folder on
+/// link. Pasting or sharing that message into Swoopsy recreates the folder on
 /// the other person's phone. It is a copy, not a live shared folder.
 Future<void> sendFolder(BuildContext context, Store store, Folder folder) async {
   final posts = await store.repo.posts(folderId: folder.id);
@@ -241,7 +241,7 @@ Future<void> sendFolder(BuildContext context, Store store, Folder folder) async 
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('This folder is empty')));
     return;
   }
-  final text = StringBuffer('📁 ${folder.name} — shared from Stash\n');
+  final text = StringBuffer('📁 ${folder.name} — shared from Swoopsy\n');
   for (final p in posts) {
     final about = (p.aiDescription ?? p.caption)?.replaceAll(RegExp(r'\s+'), ' ').trim();
     text.write('\n');

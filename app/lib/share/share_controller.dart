@@ -93,7 +93,7 @@ class ShareController extends ChangeNotifier {
       bulk = links;
       link = links.first;
       metaLoading = false;
-      // A folder sent from Stash starts with "📁 Name — shared from Stash".
+      // A folder sent from Swoopsy starts with "📁 Name — shared from Swoopsy".
       final header = RegExp(r'^\s*📁\s*(.+?)(?:\s+[—–-]\s+.*)?$').firstMatch(sharedText!.trim().split('\n').first);
       final name = header?[1]?.trim();
       selected = name == null ? null : folders.where((f) => f.name.toLowerCase() == name.toLowerCase()).firstOrNull;

@@ -522,7 +522,7 @@ void main() {
                 context,
                 icon: Icons.delete_outline_rounded,
                 title: 'Delete this saved post?',
-                message: 'It is removed from Stash only. The original post is not affected.',
+                message: 'It is removed from Swoopsy only. The original post is not affected.',
                 confirmLabel: 'Delete',
                 destructive: true,
               ),
@@ -616,7 +616,7 @@ void main() {
       (repo, _) => shareSheet(
         repo,
         link:
-            '📁 Trip ideas — shared from Stash\nhttps://youtu.be/dQw4w9WgXcQ\nhttps://vimeo.com/76979871\n'
+            '📁 Trip ideas — shared from Swoopsy\nhttps://youtu.be/dQw4w9WgXcQ\nhttps://vimeo.com/76979871\n'
             'https://www.instagram.com/reel/XYZ123/',
       ),
     );
@@ -640,7 +640,7 @@ void main() {
 
   testWidgets('share by ai', (t) async {
     await shot(t, 'share_ai', (repo, _) async {
-      // An author Stash has not seen before, so the folder comes from the AI.
+      // An author Swoopsy has not seen before, so the folder comes from the AI.
       await repo.db.update('posts', {'author': 'someone.else'}, where: "author = 'pasta.grannies'");
       return shareSheet(repo);
     });

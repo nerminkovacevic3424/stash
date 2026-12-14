@@ -169,7 +169,7 @@ class _SignInScreenState extends State<SignInScreen> with _Submitting {
     final scheme = Theme.of(context).colorScheme;
     return _AuthPage(
       title: 'Welcome back',
-      subtitle: 'Sign in to your Stash.',
+      subtitle: 'Sign in to your Swoopsy.',
       children: [
         Form(
           key: formKey,

@@ -39,16 +39,16 @@ jobs:
             --dart-define=STASH_APP_KEY="$STASH_APP_KEY" \
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
             --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
-          cp build/app/outputs/flutter-apk/app-release.apk stash.apk
+          cp build/app/outputs/flutter-apk/app-release.apk swoopsy.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: stash-apk
-          path: app/stash.apk
+          name: swoopsy-apk
+          path: app/swoopsy.apk
       - name: Publish as a GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="apk-${GITHUB_RUN_NUMBER}"
-          gh release create "$tag" stash.apk --target "$GITHUB_SHA" \
-            --title "Stash APK ${GITHUB_RUN_NUMBER}" \
+          gh release create "$tag" swoopsy.apk --target "$GITHUB_SHA" \
+            --title "Swoopsy APK ${GITHUB_RUN_NUMBER}" \
             --notes "Release APK built from ${GITHUB_SHA::7}."
