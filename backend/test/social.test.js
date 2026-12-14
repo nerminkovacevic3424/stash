@@ -15,7 +15,7 @@ before(async () => {
   if (skip) return;
   db = connect(url);
   await db.query(
-    'drop table if exists push_tokens, folder_follows, public_folders, blocks, messages, conversation_members, conversations, folder_members, friendships, posts, folders, email_tokens, sessions, users cascade; drop sequence if exists sync_seq, messages_id_seq',
+    'drop table if exists qr_logins, avatars, push_tokens, folder_follows, public_folders, blocks, messages, conversation_members, conversations, folder_members, friendships, posts, folders, email_tokens, sessions, users cascade; drop sequence if exists sync_seq, messages_id_seq',
   );
   await db.migrate();
   await db.migrate(); // running it twice must be safe
@@ -289,6 +289,20 @@ test('one-to-one chat', { skip }, async () => {
   const ev = await live.waitFor('message');
   assert.equal(ev.data.message.id, sent.message.id);
 
+  // Ben's app is open, so it is delivered at once, but not read yet.
+  const anaLive = listen(ana.token);
+  await anaLive.waitFor('hello');
+  const sentId = Number(sent.message.id);
+  let mine = (await ok('/v1/chat/conversations', { token: ana.token, method: 'GET' })).conversations[0];
+  assert.ok(mine.deliveredUpTo >= sentId, 'delivered');
+  assert.ok(mine.readUpTo < sentId, 'not read yet');
+  await ok('/v1/chat/read', { token: ben.token, body: { conversationId: conversation.id, messageId: sent.message.id } });
+  const seen = await anaLive.waitFor('receipt', (d) => d.readUpTo >= sentId);
+  assert.equal(seen.data.conversationId, conversation.id);
+  mine = (await ok('/v1/chat/conversations', { token: ana.token, method: 'GET' })).conversations[0];
+  assert.ok(mine.readUpTo >= sentId, 'read');
+  await anaLive.close();
+
   // Typing: the other side sees who is writing; nothing is stored.
   await ok('/v1/chat/typing', { token: ana.token, body: { conversationId: conversation.id } });
   const typing = await live.waitFor('typing');
@@ -305,8 +319,8 @@ test('one-to-one chat', { skip }, async () => {
     body: { conversationId: conversation.id, attachment: { type: 'post', url: 'https://youtube.com/watch?v=a', title: 'Pasta', platform: 'youtube' } },
   });
   let list = await ok('/v1/chat/conversations', { token: ben.token, method: 'GET' });
-  assert.equal(list.conversations[0].unread, 2);
-  assert.equal((await ok('/v1/social/summary', { token: ben.token, method: 'GET' })).unread, 2);
+  assert.equal(list.conversations[0].unread, 1, 'Ben read the first one above');
+  assert.equal((await ok('/v1/social/summary', { token: ben.token, method: 'GET' })).unread, 1);
 
   // A folder card only for folders you can see.
   assert.equal(
@@ -352,6 +366,63 @@ test('one-to-one chat', { skip }, async () => {
   // Friends again for the group test.
   await ok('/v1/friends/request', { token: ben.token, body: { userId: ana.id } });
   await ok('/v1/friends/respond', { token: ana.token, body: { userId: ben.id, accept: true } });
+});
+
+test('profiles: bio and photo', { skip }, async () => {
+  const set = await ok('/v1/auth/profile', { token: ana.token, body: { bio: '  Cooking and trains\n\n\n\nmostly  ' } });
+  assert.equal(set.user.bio, 'Cooking and trains\n\nmostly');
+  assert.equal(set.user.name, 'Ana Lee', 'leaving the name out keeps it');
+  assert.equal(set.user.avatar, null);
+
+  // A 1x1 PNG.
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  assert.equal((await call('/v1/profile/photo', { token: ana.token, body: { image: Buffer.from('<svg/>').toString('base64') } })).status, 422);
+  assert.equal((await call('/v1/profile/photo', { token: ana.token, body: { image: Buffer.alloc(500 * 1024, 0xff).toString('base64') } })).status, 413);
+  const withPhoto = await ok('/v1/profile/photo', { token: ana.token, body: { image: `data:image/png;base64,${png}` } });
+  assert.match(withPhoto.user.avatar, new RegExp(`^/v1/avatars/${ana.id}\\?v=1$`));
+  const img = await fetch(base + withPhoto.user.avatar);
+  assert.equal(img.status, 200);
+  assert.equal(img.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await img.arrayBuffer()), Buffer.from(png, 'base64'));
+
+  // Friends see the photo and bio; it shows next to Ana everywhere.
+  const { profile } = await ok('/v1/social/profile', { token: ben.token, body: { userId: ana.id } });
+  assert.equal(profile.bio, 'Cooking and trains\n\nmostly');
+  assert.equal(profile.avatar, withPhoto.user.avatar);
+  assert.equal(profile.state, 'friends');
+  assert.equal((await ok('/v1/friends', { token: ben.token, method: 'GET' })).friends.find((f) => f.id === ana.id).avatar, withPhoto.user.avatar);
+  assert.equal((await ok('/v1/social/profile', { token: ana.token, body: { userId: ana.id } })).profile.state, 'self');
+
+  const removed = await ok('/v1/profile/photo/remove', { token: ana.token });
+  assert.equal(removed.user.avatar, null);
+  assert.equal((await fetch(base + withPhoto.user.avatar)).status, 404);
+});
+
+test('signing in on a computer with a QR code', { skip }, async () => {
+  const start = await ok('/v1/auth/qr/start', {});
+  assert.match(start.id, /^[A-Za-z0-9_-]{16,32}$/);
+  assert.equal((await ok('/v1/auth/qr/poll', { body: { id: start.id, secret: start.secret } })).status, 'waiting');
+  // The id alone (what the QR shows) is not enough.
+  assert.equal((await ok('/v1/auth/qr/poll', { body: { id: start.id, secret: 'guess' } })).status, 'expired');
+  assert.equal((await call('/v1/auth/qr/scan', { body: { id: start.id } })).status, 401, 'needs a signed-in phone');
+
+  const scan = await ok('/v1/auth/qr/scan', { token: ben.token, body: { id: start.id } });
+  assert.equal(typeof scan.device, 'string');
+  assert.equal((await ok('/v1/auth/qr/poll', { body: { id: start.id, secret: start.secret } })).status, 'scanned');
+  await ok('/v1/auth/qr/approve', { token: ben.token, body: { id: start.id } });
+  assert.equal((await call('/v1/auth/qr/approve', { token: cid.token, body: { id: start.id } })).status, 404, 'approved once');
+
+  const done = await ok('/v1/auth/qr/poll', { body: { id: start.id, secret: start.secret } });
+  assert.equal(done.status, 'approved');
+  assert.equal(done.user.id, ben.id);
+  assert.equal((await ok('/v1/auth/me', { token: done.token, method: 'GET' })).user.id, ben.id);
+  assert.equal((await ok('/v1/auth/qr/poll', { body: { id: start.id, secret: start.secret } })).status, 'expired', 'works once');
+
+  // A code the phone turned down stops working.
+  const other = await ok('/v1/auth/qr/start', {});
+  await ok('/v1/auth/qr/cancel', { token: ben.token, body: { id: other.id } });
+  assert.equal((await ok('/v1/auth/qr/poll', { body: { id: other.id, secret: other.secret } })).status, 'expired');
+  assert.equal((await call('/v1/auth/qr/approve', { token: ben.token, body: { id: 'nope' } })).status, 404);
 });
 
 test('group chat: admins, members, leaving', { skip }, async () => {

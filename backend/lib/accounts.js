@@ -25,11 +25,28 @@ function checkNewPassword(password) {
 
 const cleanName = (name) => String(name ?? '').trim().slice(0, 80);
 
+/** Where a profile photo is served, or null. The version keeps caches fresh. */
+export const avatarPath = (id, v) => (v == null ? null : `/v1/avatars/${id}?v=${v}`);
+
+export const MAX_BIO = 160;
+const cleanBio = (bio) => String(bio ?? '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_BIO);
+const MAX_PHOTO = 400 * 1024;
+
+/** The picture type from its first bytes; anything else is refused. */
+function photoType(buf) {
+  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (buf.length > 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+
 export const publicUser = (u) => ({
   id: u.id,
   email: u.email,
   name: u.name,
   username: u.username ?? null,
+  bio: u.bio ?? '',
+  avatar: avatarPath(u.id, u.avatar_v),
   inviteCode: u.invite_code ?? null,
   emailVerified: u.email_verified_at != null,
   createdAt: u.created_at,
@@ -131,12 +148,55 @@ export class Accounts {
     return { ok: true };
   }
 
-  async updateProfile(user, { name }) {
+  /** Name and bio; a field left out keeps its value. */
+  async updateProfile(user, { name, bio }) {
     const { rows } = await this.db.query(
-      `update users set name = $2, updated_at = now() where id = $1 returning *`,
-      [user.id, cleanName(name)],
+      `update users set name = coalesce($2, name), bio = coalesce($3, bio), updated_at = now() where id = $1 returning *`,
+      [user.id, name === undefined ? null : cleanName(name), bio === undefined ? null : cleanBio(bio)],
     );
     return { user: publicUser(rows[0]) };
+  }
+
+  /** A new profile photo: a JPEG, PNG or WebP picture sent as base64. Apps shrink it first. */
+  async setPhoto(user, { image }) {
+    const data = Buffer.from(String(image ?? '').replace(/^data:[^,]*,/, ''), 'base64');
+    if (!data.length) throw fail(422, 'Pick a picture first', 'bad_photo');
+    if (data.length > MAX_PHOTO) throw fail(413, 'That picture is too big. Try a smaller one.', 'photo_too_big');
+    const mime = photoType(data);
+    if (!mime) throw fail(422, 'Use a JPEG, PNG or WebP picture', 'bad_photo');
+    const user2 = await this.db.tx(async (c) => {
+      await c.query(
+        `insert into avatars (user_id, mime, data) values ($1, $2, $3)
+         on conflict (user_id) do update set mime = excluded.mime, data = excluded.data`,
+        [user.id, mime, data],
+      );
+      const { rows } = await c.query(
+        `update users set avatar_v = coalesce(avatar_v, 0) + 1, updated_at = now() where id = $1 returning *`,
+        [user.id],
+      );
+      return rows[0];
+    });
+    return { user: publicUser(user2) };
+  }
+
+  async removePhoto(user) {
+    await this.db.query(`delete from avatars where user_id = $1`, [user.id]);
+    const { rows } = await this.db.query(`update users set avatar_v = null, updated_at = now() where id = $1 returning *`, [user.id]);
+    return { user: publicUser(rows[0]) };
+  }
+
+  /** The stored photo of a user, or null. */
+  async photo(id) {
+    if (!/^[0-9a-f-]{36}$/i.test(String(id))) return null;
+    const { rows } = await this.db.query(`select mime, data from avatars where user_id = $1`, [id]);
+    return rows[0] ?? null;
+  }
+
+  /** A new session for someone already proven to be `userId` (a scanned sign-in code). */
+  async sessionFor(userId, userAgent) {
+    const { rows } = await this.db.query(`select * from users where id = $1`, [userId]);
+    if (!rows.length) throw fail(404, 'That account no longer exists', 'not_found');
+    return { token: await this.#startSession(userId, userAgent), user: publicUser(rows[0]) };
   }
 
   /** Signs out every other device. */

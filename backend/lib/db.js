@@ -185,6 +185,31 @@ create table if not exists push_tokens (
   updated_at timestamptz not null default now()
 );
 create index if not exists push_tokens_user on push_tokens (user_id);
+
+-- Profiles: a short bio and a photo. avatar_v changes with each new photo so
+-- its address changes and caches never show an old one.
+alter table users add column if not exists bio text not null default '';
+alter table users add column if not exists avatar_v int;
+create table if not exists avatars (
+  user_id uuid primary key references users(id) on delete cascade,
+  mime text not null,
+  data bytea not null
+);
+
+-- Up to which message each member's app has received the chat (delivered).
+alter table conversation_members add column if not exists last_delivered_id bigint not null default 0;
+
+-- Signing in on a computer by scanning a code with the signed-in phone.
+-- The browser keeps the secret; the code only carries the id.
+create table if not exists qr_logins (
+  id text primary key,
+  secret_hash text not null,
+  user_agent text,
+  user_id uuid references users(id) on delete cascade,
+  scanned_at timestamptz,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null
+);
 `;
 
 /**

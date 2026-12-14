@@ -28,7 +28,7 @@ export class Sharing {
 
   async #folder(ownerId, id) {
     const { rows } = await this.db.query(
-      `select f.id, f.name, f.emoji, f.color, u.id as owner_id, u.name as owner_name, u.username as owner_username
+      `select f.id, f.name, f.emoji, f.color, u.id as owner_id, u.name as owner_name, u.username as owner_username, u.avatar_v as owner_avatar
        from folders f join users u on u.id = f.user_id
        where f.user_id = $1 and f.id = $2 and not f.deleted`,
       [ownerId, id],
@@ -82,7 +82,7 @@ export class Sharing {
     const { rows } = await this.db.query(
       `select * from (
          select f.id, f.name, f.emoji, f.color, pf.published_at,
-                u.id as owner_id, u.name as owner_name, u.username as owner_username,
+                u.id as owner_id, u.name as owner_name, u.username as owner_username, u.avatar_v as owner_avatar,
                 (select count(*)::int from posts p where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted) as count,
                 (select max(p.updated_at) from posts p where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted) as changed_at,
                 (select count(*)::int from folder_follows ff where ff.owner_id = pf.owner_id and ff.folder_id = pf.folder_id) as followers,
@@ -143,7 +143,7 @@ export class Sharing {
 
   async #members(ownerId, id) {
     const { rows } = await this.db.query(
-      `select u.id, u.name, u.username, m.role from folder_members m join users u on u.id = m.member_id
+      `select u.id, u.name, u.username, u.avatar_v as avatar, m.role from folder_members m join users u on u.id = m.member_id
        where m.owner_id = $1 and m.folder_id = $2 order by m.added_at`,
       [ownerId, id],
     );
@@ -183,7 +183,7 @@ export class Sharing {
   async list(user) {
     const { rows } = await this.db.query(
       `select f.id, f.name, f.emoji, f.color, m.role, m.added_at,
-              u.id as owner_id, u.name as owner_name, u.username as owner_username,
+              u.id as owner_id, u.name as owner_name, u.username as owner_username, u.avatar_v as owner_avatar,
               (select count(*)::int from posts p where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted) as count,
               (select max(p.updated_at) from posts p where p.user_id = f.user_id and p.folder_id = f.id) as changed_at,
               array(select p.thumbnail_url from posts p
@@ -241,7 +241,7 @@ export class Sharing {
     const { rows } = await this.db.query(
       `select p.id, p.url, p.source_url, p.platform, p.author, p.author_name, p.caption, p.thumbnail_url,
               p.ai_description, p.tags, p.ai_points, p.ai_place, p.created_at, p.updated_at,
-              a.id as by_id, a.name as by_name, a.username as by_username
+              a.id as by_id, a.name as by_name, a.username as by_username, a.avatar_v as by_avatar
        from posts p left join users a on a.id = p.added_by
        where p.user_id = $1 and p.folder_id = $2 and not p.deleted
        order by p.created_at desc limit ${SHARED_POSTS_LIMIT}`,
@@ -263,7 +263,7 @@ export class Sharing {
         )).rows.length > 0,
       },
       members: role === 'owner' || role === 'editor' ? await this.#members(ownerId, id) : [],
-      posts: rows.map(({ by_id, by_name, by_username, ...p }) => ({ ...p, addedBy: person({ id: by_id, name: by_name, username: by_username }) })),
+      posts: rows.map(({ by_id, by_name, by_username, by_avatar, ...p }) => ({ ...p, addedBy: person({ id: by_id, name: by_name, username: by_username, avatar: by_avatar }) })),
     };
   }
 

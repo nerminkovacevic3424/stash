@@ -1,4 +1,4 @@
-import { fail } from './accounts.js';
+import { fail, avatarPath } from './accounts.js';
 import { person, userId } from './social.js';
 
 export const MAX_GROUP = 50;
@@ -47,7 +47,7 @@ const message = (r) => ({
 });
 
 const MESSAGE_COLS = `m.id, m.conversation_id, m.kind, m.body, m.attachment, m.client_id, m.created_at, m.deleted_at,
-  s.id as sender_id, s.name as sender_name, s.username as sender_username`;
+  s.id as sender_id, s.name as sender_name, s.username as sender_username, s.avatar_v as sender_avatar`;
 
 /** One-to-one and group chats between friends. */
 export class Chat {
@@ -116,8 +116,11 @@ export class Chat {
       `select c.id, c.kind, c.title, c.created_by, c.last_message_at, cm.role, cm.last_read_id,
               (select count(*)::int from messages m where m.conversation_id = c.id and m.id > cm.last_read_id
                  and m.sender_id is distinct from $1 and m.deleted_at is null) as unread,
-              (select json_agg(json_build_object('id', u.id, 'name', u.name, 'username', u.username, 'role', o.role) order by o.joined_at)
+              (select json_agg(json_build_object('id', u.id, 'name', u.name, 'username', u.username, 'avatar_v', u.avatar_v, 'role', o.role) order by o.joined_at)
                  from conversation_members o join users u on u.id = o.user_id where o.conversation_id = c.id) as members,
+              (select coalesce(min(o.last_read_id), 0) from conversation_members o where o.conversation_id = c.id and o.user_id != $1) as read_up_to,
+              (select coalesce(min(greatest(o.last_delivered_id, o.last_read_id)), 0) from conversation_members o
+                 where o.conversation_id = c.id and o.user_id != $1) as delivered_up_to,
               (select row_to_json(x) from (select ${MESSAGE_COLS} from messages m left join users s on s.id = m.sender_id
                  where m.conversation_id = c.id order by m.id desc limit 1) x) as last
        from conversation_members cm join conversations c on c.id = cm.conversation_id
@@ -129,7 +132,7 @@ export class Chat {
       (await this.db.query(`select other_id from friendships where user_id = $1 and state = 'friends'`, [userId])).rows.map((r) => r.other_id),
     );
     return rows.map((r) => {
-      const members = r.members ?? [];
+      const members = (r.members ?? []).map(({ avatar_v, ...m }) => ({ ...m, avatar: avatarPath(m.id, avatar_v) }));
       const others = members.filter((m) => m.id !== userId);
       return {
         id: r.id,
@@ -138,6 +141,9 @@ export class Chat {
         role: r.role,
         unread: r.unread,
         lastReadId: r.last_read_id,
+        // Your messages up to these ids reached everyone else's app / were read by everyone else.
+        deliveredUpTo: Number(r.delivered_up_to),
+        readUpTo: Number(r.read_up_to),
         updatedAt: r.last_message_at,
         members,
         lastMessage: r.last ? message(r.last) : null,
@@ -148,7 +154,57 @@ export class Chat {
   }
 
   async conversations(user) {
+    // Opening the app receives everything waiting for you.
+    const { rows } = await this.db.query(
+      `update conversation_members cm set last_delivered_id = x.top
+       from (select conversation_id, max(id) as top from messages
+             where conversation_id in (select conversation_id from conversation_members where user_id = $1)
+             group by conversation_id) x
+       where cm.user_id = $1 and x.conversation_id = cm.conversation_id and cm.last_delivered_id < x.top
+       returning cm.conversation_id`,
+      [user.id],
+    );
+    for (const r of rows) await this.#receipts(r.conversation_id);
     return { conversations: await this.#list(user.id) };
+  }
+
+  /**
+   * Tells every member how far the others got, for the ticks under their own
+   * messages: one tick sent, two delivered, two coloured read. In a group a
+   * message counts as delivered or read once everyone else has it.
+   */
+  async #receipts(id) {
+    const { rows } = await this.db.query(
+      `select m.user_id,
+              (select coalesce(min(o.last_read_id), 0) from conversation_members o where o.conversation_id = $1 and o.user_id != m.user_id) as r,
+              (select coalesce(min(greatest(o.last_delivered_id, o.last_read_id)), 0) from conversation_members o
+                 where o.conversation_id = $1 and o.user_id != m.user_id) as d
+       from conversation_members m where m.conversation_id = $1`,
+      [id],
+    );
+    for (const r of rows) {
+      this.hub.send([r.user_id], 'receipt', { conversationId: id, readUpTo: Number(r.r), deliveredUpTo: Number(r.d) });
+    }
+  }
+
+  /** Marks messages up to `upTo` as received by these members. */
+  async #delivered(id, userIds, upTo, announce = true) {
+    if (!userIds.length) return false;
+    const { rows } = await this.db.query(
+      `update conversation_members set last_delivered_id = $3
+       where conversation_id = $1 and user_id = any($2) and last_delivered_id < $3 returning user_id`,
+      [id, userIds, upTo],
+    );
+    if (rows.length && announce) await this.#receipts(id);
+    return rows.length > 0;
+  }
+
+  /** The app got messages from the live stream or a notification. */
+  async delivered(user, { conversationId, messageId }) {
+    const id = convId(conversationId);
+    await this.#membership(user.id, id);
+    await this.#delivered(id, [user.id], Number(messageId) || 0);
+    return { ok: true };
   }
 
   /** Opens (or creates) the one-to-one chat with a friend. */
@@ -212,6 +268,7 @@ export class Chat {
         before != null ? [id, n, Number(before) || 0] : [id, n],
       ));
     }
+    if (rows.length) await this.#delivered(id, [user.id], Number(rows[rows.length - 1].id));
     return { messages: rows.map(message), more: rows.length === n };
   }
 
@@ -234,6 +291,11 @@ export class Chat {
     );
     if (fresh) {
       await this.#announce(id, msg);
+      // Apps open right now get it at once.
+      const online = (await this.#memberIds(id)).filter((m) => m !== user.id && this.hub.online(m));
+      await this.#delivered(id, online, Number(msg.id), false);
+      // Also tells the others that the sender has read everything before it.
+      await this.#receipts(id);
       await this.#notify(conv, user, body, att);
     }
     return { message: msg };
@@ -275,7 +337,7 @@ export class Chat {
     this.hub.send(
       rows.map((r) => r.user_id),
       'typing',
-      { conversationId: id, user: { id: user.id, name: user.name ?? null, username: user.username ?? null } },
+      { conversationId: id, user: { id: user.id, name: user.name ?? null, username: user.username ?? null, avatar: avatarPath(user.id, user.avatar_v) } },
     );
     return { ok: true };
   }
@@ -283,11 +345,13 @@ export class Chat {
   async read(user, { conversationId, messageId }) {
     const id = convId(conversationId);
     await this.#membership(user.id, id);
-    await this.db.query(
-      `update conversation_members set last_read_id = greatest(last_read_id, $3) where conversation_id = $1 and user_id = $2`,
+    const { rows } = await this.db.query(
+      `update conversation_members set last_read_id = $3, last_delivered_id = greatest(last_delivered_id, $3)
+       where conversation_id = $1 and user_id = $2 and last_read_id < $3 returning user_id`,
       [id, user.id, Number(messageId) || 0],
     );
     this.hub.send([user.id], 'read', { conversationId: id });
+    if (rows.length) await this.#receipts(id);
     return { ok: true };
   }
 

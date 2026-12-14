@@ -16,6 +16,7 @@ import { Social } from './lib/social.js';
 import { Sharing } from './lib/sharing.js';
 import { Chat } from './lib/chat.js';
 import { Push } from './lib/push.js';
+import { QrLogin } from './lib/qr.js';
 import { message, resetForm } from './lib/pages.js';
 
 const PORT = Number(process.env.PORT || 8787);
@@ -48,6 +49,8 @@ const syncLimited = limiter(600, 60_000);
 // allowance so it cannot be used to test many email addresses.
 const socialLimited = limiter(300, 60_000);
 const lookupLimited = limiter(30, 60_000);
+// The sign-in page asks every two seconds whether the phone approved its code.
+const pollLimited = limiter(120, 60_000);
 
 // Behind a host's load balancer every request arrives from the proxy, so the
 // forwarded address is used instead. Only enable where a proxy really sets it.
@@ -216,7 +219,7 @@ const routes = {
 const bearer = (req) => /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization ?? ''))?.[1];
 
 /** Routes that need a database. `user` is set for every route not marked open. */
-function accountRoutes(accounts, sync, { social, sharing, chat, push }) {
+function accountRoutes(accounts, sync, { social, sharing, chat, push, qr }) {
   const ua = (ctx) => ctx.req.headers['user-agent'];
   return {
     // Open: rate limited per IP.
@@ -225,6 +228,14 @@ function accountRoutes(accounts, sync, { social, sharing, chat, push }) {
     'POST /v1/auth/forgot': { open: true, run: (b) => accounts.forgotPassword(b) },
     'POST /v1/auth/reset': { open: true, run: (b) => accounts.resetPassword(b) },
     'POST /v1/auth/verify': { open: true, run: (b) => accounts.verifyEmail(b) },
+    'POST /v1/auth/qr/start': { open: true, run: (b, ctx) => qr.start(ua(ctx)) },
+    'POST /v1/auth/qr/poll': { open: true, poll: true, run: (b) => qr.poll(b) },
+    'POST /v1/auth/qr/scan': { social: true, run: (b, { user }) => qr.scan(user, b) },
+    'POST /v1/auth/qr/approve': { social: true, run: (b, { user }) => qr.approve(user, b) },
+    'POST /v1/auth/qr/cancel': { social: true, run: (b, { user }) => qr.cancel(user, b) },
+    'POST /v1/profile/photo': { social: true, photo: true, run: (b, { user }) => accounts.setPhoto(user, b) },
+    'POST /v1/profile/photo/remove': { social: true, run: (b, { user }) => accounts.removePhoto(user) },
+    'POST /v1/social/profile': { social: true, run: (b, { user }) => social.profile(user, b) },
     // Signed in.
     'GET /v1/auth/me': { run: (b, { user }) => ({ user: accounts.me(user) }) },
     'POST /v1/auth/logout': { run: (b, { user }) => accounts.logout(user) },
@@ -281,6 +292,7 @@ function accountRoutes(accounts, sync, { social, sharing, chat, push }) {
     'POST /v1/chat/messages': { social: true, run: (b, { user }) => chat.messages(user, b) },
     'POST /v1/chat/send': { social: true, run: (b, { user }) => chat.send(user, b) },
     'POST /v1/chat/read': { social: true, run: (b, { user }) => chat.read(user, b) },
+    'POST /v1/chat/delivered': { social: true, run: (b, { user }) => chat.delivered(user, b) },
     'POST /v1/chat/typing': { social: true, run: (b, { user }) => chat.typing(user, b) },
     'POST /v1/chat/delete': { social: true, run: (b, { user }) => chat.deleteMessage(user, b) },
     'POST /v1/chat/rename': { social: true, run: (b, { user }) => chat.rename(user, b) },
@@ -335,8 +347,9 @@ export function createServer({ db = null, mail, push: pushOptions } = {}) {
   const sharing = db ? new Sharing(db, hub, social) : null;
   const chat = db ? new Chat(db, hub, social, sharing) : null;
   const push = db ? new Push(db, pushOptions) : null;
+  const qr = db ? new QrLogin(db, accounts) : null;
   if (social) social.push = push;
-  const dbRoutes = db ? accountRoutes(accounts, sync, { social, sharing, chat, push }) : {};
+  const dbRoutes = db ? accountRoutes(accounts, sync, { social, sharing, chat, push, qr }) : {};
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -364,6 +377,24 @@ export function createServer({ db = null, mail, push: pushOptions } = {}) {
         return;
       }
 
+      // Profile photos: open, so <img> tags can show them. The address
+      // changes with each new photo, so they can be cached for good.
+      const avatar = req.method === 'GET' && /^\/v1\/avatars\/([0-9a-f-]{36})$/i.exec(path);
+      if (avatar) {
+        const photo = db && (await accounts.photo(avatar[1].toLowerCase()));
+        if (!photo) return send(res, 404, { error: 'not found' });
+        res.writeHead(200, {
+          ...CORS,
+          'content-type': photo.mime,
+          'content-length': photo.data.length,
+          'cache-control': 'public, max-age=31536000, immutable',
+          'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'",
+          'cross-origin-resource-policy': 'cross-origin',
+        });
+        return res.end(photo.data);
+      }
+
       const key = `${req.method} ${path}`;
       const route = dbRoutes[key];
       const handler = routes[key];
@@ -381,7 +412,9 @@ export function createServer({ db = null, mail, push: pushOptions } = {}) {
       }
 
       const ctx = { req, user: null };
-      if (route.open) {
+      if (route.poll) {
+        if (pollLimited(`ip:${clientIp(req)}`)) return send(res, 429, { error: 'slow down', code: 'rate_limited' });
+      } else if (route.open) {
         if (authLimited(`ip:${clientIp(req)}`)) {
           return send(res, 429, { error: 'Too many tries. Wait a few minutes and try again.', code: 'rate_limited' });
         }
@@ -394,7 +427,7 @@ export function createServer({ db = null, mail, push: pushOptions } = {}) {
           return send(res, 429, { error: 'Too many searches. Wait a minute and try again.', code: 'rate_limited' });
         }
       }
-      const body = req.method === 'GET' ? {} : await readJson(req, route.big ? 8 * 1024 * 1024 : 64 * 1024);
+      const body = req.method === 'GET' ? {} : await readJson(req, route.big ? 8 * 1024 * 1024 : route.photo ? 600 * 1024 : 64 * 1024);
       send(res, 200, await route.run(body, ctx));
     } catch (err) {
       if (!err.status) console.error(err);

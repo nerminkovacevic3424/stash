@@ -1,8 +1,10 @@
-import { fail, normalizeEmail, publicUser } from './accounts.js';
+import { fail, normalizeEmail, publicUser, avatarPath } from './accounts.js';
 
 /** What other people may see of an account. Never the email. */
 export const person = (r, prefix = '') =>
-  r[`${prefix}id`] == null ? null : { id: r[`${prefix}id`], name: r[`${prefix}name`] ?? '', username: r[`${prefix}username`] ?? null };
+  r[`${prefix}id`] == null
+    ? null
+    : { id: r[`${prefix}id`], name: r[`${prefix}name`] ?? '', username: r[`${prefix}username`] ?? null, avatar: avatarPath(r[`${prefix}id`], r[`${prefix}avatar`]) };
 
 const RESERVED = new Set(['admin', 'administrator', 'swoopsy', 'support', 'help', 'api', 'www', 'root', 'system', 'me', 'invite']);
 
@@ -74,7 +76,7 @@ export class Social {
   /** People you blocked. */
   async blockedList(user) {
     const { rows } = await this.db.query(
-      `select u.id, u.name, u.username from blocks b join users u on u.id = b.blocked_id where b.user_id = $1 order by b.created_at desc`,
+      `select u.id, u.name, u.username, u.avatar_v as avatar from blocks b join users u on u.id = b.blocked_id where b.user_id = $1 order by b.created_at desc`,
       [user.id],
     );
     return { blocked: rows.map((r) => person(r)) };
@@ -100,9 +102,36 @@ export class Social {
   /** Who an invite link belongs to. Open, so the page can show it before sign-in. */
   async inviteLookup({ code }) {
     const c = String(code ?? '').trim();
-    const { rows } = c ? await this.db.query(`select id, name, username from users where invite_code = $1`, [c]) : { rows: [] };
+    const { rows } = c ? await this.db.query(`select id, name, username, avatar_v as avatar from users where invite_code = $1`, [c]) : { rows: [] };
     if (!rows.length) throw fail(404, 'This invite link does not work any more. Ask for a new one.', 'bad_invite');
     return { person: person(rows[0]) };
+  }
+
+  /** Someone's profile: photo, bio, how you know them and their public folders. */
+  async profile(user, { userId: id }) {
+    const other = userId(id);
+    const { rows } = await this.db.query(`select id, name, username, avatar_v as avatar, bio from users where id = $1`, [other]);
+    // Blocked either way: look exactly like someone who does not exist.
+    if (!rows.length || (other !== user.id && (await this.blocked(user.id, other)))) {
+      throw fail(404, 'That person was not found', 'not_found');
+    }
+    const { rows: folders } = await this.db.query(
+      `select f.id, f.name, f.emoji, f.color,
+              (select count(*)::int from posts p where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted) as count
+       from public_folders pf join folders f on f.user_id = pf.owner_id and f.id = pf.folder_id and not f.deleted
+       where pf.owner_id = $1 order by pf.published_at desc limit 50`,
+      [other],
+    );
+    const { rows: n } = await this.db.query(`select count(*)::int as n from friendships where user_id = $1 and state = 'friends'`, [other]);
+    return {
+      profile: {
+        ...person(rows[0]),
+        bio: rows[0].bio ?? '',
+        state: other === user.id ? 'self' : await this.state(user.id, other),
+        friends: n[0].n,
+        publicFolders: folders,
+      },
+    };
   }
 
   /** Friend state of `other` as seen by `me`: none, outgoing, incoming or friends. */
@@ -124,7 +153,7 @@ export class Social {
     let rows;
     if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(q)) {
       ({ rows } = await this.db.query(
-        `select u.id, u.name, u.username, f.state from users u
+        `select u.id, u.name, u.username, u.avatar_v as avatar, f.state from users u
          left join friendships f on f.user_id = $1 and f.other_id = u.id
          where u.email = $2 and u.id != $1 and not exists (select 1 from blocks b where (b.user_id = $1 and b.blocked_id = u.id) or (b.user_id = u.id and b.blocked_id = $1))`,
         [user.id, normalizeEmail(q)],
@@ -134,7 +163,7 @@ export class Social {
       if (term.length < 2) return { people: [] };
       const like = likeEscape(term);
       ({ rows } = await this.db.query(
-        `select u.id, u.name, u.username, f.state from users u
+        `select u.id, u.name, u.username, u.avatar_v as avatar, f.state from users u
          left join friendships f on f.user_id = $1 and f.other_id = u.id
          where u.id != $1 and not exists (select 1 from blocks b where (b.user_id = $1 and b.blocked_id = u.id) or (b.user_id = u.id and b.blocked_id = $1))
            and (u.username like $2 || '%' or lower(u.name) like $2 || '%' or lower(u.name) like '% ' || $2 || '%')
@@ -148,7 +177,7 @@ export class Social {
 
   async friends(user) {
     const { rows } = await this.db.query(
-      `select u.id, u.name, u.username, f.state, f.created_at from friendships f join users u on u.id = f.other_id
+      `select u.id, u.name, u.username, u.avatar_v as avatar, f.state, f.created_at from friendships f join users u on u.id = f.other_id
        where f.user_id = $1 order by lower(coalesce(nullif(u.name, ''), u.username, '')), u.id`,
       [user.id],
     );
