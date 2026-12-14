@@ -1,0 +1,13 @@
+.git
+.github
+.claude
+**/node_modules
+**/.env
+*.apk
+screenshots
+backend/public
+backend/test
+app/build
+app/.dart_tool
+app/android
+app/ios

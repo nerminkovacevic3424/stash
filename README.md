@@ -57,19 +57,18 @@ npm start                # listens on :8787
 
 ### Putting it online
 
-A phone can only reach the backend if it runs somewhere public. The repo includes a Render blueprint (`render.yaml`) and a `backend/Dockerfile` for any other host.
+A phone can only reach the backend if it runs somewhere public. The repo is set up for Railway (`railway.json` and the root `Dockerfile`). The Docker build compiles the Flutter web app from `app/` and serves it from the backend, so every deploy ships the latest web app.
 
-With Render:
+With Railway:
 
-1. Push this folder to a GitHub repository.
-2. At <https://render.com> choose **New → Blueprint** and pick the repository.
-3. Fill in `ANTHROPIC_API_KEY` (and `META_APP_TOKEN`, `APP_KEY` if you use them) when asked.
-4. When the deploy finishes, copy the service URL (`https://….onrender.com`).
-5. In the app: **⋮ → Settings → Server**, paste the URL and tap **Save and test**.
+1. At <https://railway.com/new> choose **Deploy from GitHub repo** and pick this repository. Railway reads `railway.json` and builds the root `Dockerfile`.
+2. In the service's **Variables** tab add `ANTHROPIC_API_KEY` (and `META_APP_TOKEN`, `APP_KEY` if you use them). For cloud sync also add `SUPABASE_URL`, `SUPABASE_ANON_KEY` and, if `APP_KEY` is set, `STASH_APP_KEY` with the same value: the build bakes these into the web app.
+3. In **Settings → Networking** click **Generate Domain** to get the public `https://….up.railway.app` address. Opening it shows the web app.
+4. For the APK: in GitHub, **Settings → Secrets and variables → Actions → Variables**, set `STASH_BACKEND_URL` to that address. The next APK build uses it. On an existing install: **⋮ → Settings → Server**, paste the URL and tap **Save and test**.
 
-The address is stored on the device and used by both the app and the share sheet, so the same APK works with any server. To bake it in instead, build with `--dart-define=STASH_BACKEND_URL=...`.
+Every push to `main` redeploys. The first build takes a few minutes because it compiles the web app; the "Server image" workflow runs the same build on each pull request.
 
-Render's free plan sleeps when idle and takes up to a minute to wake. The first share after a pause will fall back to the last-used folder; a paid instance (or any always-on host) avoids that.
+`render.yaml` and `backend/Dockerfile` still work for Render or other hosts, but they serve the prebuilt web app in `backend/public/`, which is only updated by hand.
 
 ### AI API key
 
