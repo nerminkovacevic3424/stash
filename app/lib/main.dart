@@ -22,9 +22,9 @@ const _askedNotificationsKey = 'asked_notifications';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final repo = await Repo.open();
-  await SyncService.init();
   final store = Store(repo, backendUrl: await repo.kv(backendUrlKey));
-  await store.reload();
+  // Independent: read the library while the sync client starts up.
+  await Future.wait([SyncService.init(), store.reload()]);
   await store.auth.load();
   // People who already have saves do not need the tour.
   final onboarded = await repo.kv(_onboardedKey) != null || store.total > 0;

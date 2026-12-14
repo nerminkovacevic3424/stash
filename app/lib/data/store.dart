@@ -47,9 +47,38 @@ class Store extends ChangeNotifier {
     return null;
   }
 
+  Future<void>? _reloading;
+  bool _reloadAgain = false;
+
   /// Re-reads from disk. The share sheet writes from another process, so call
   /// this whenever the app comes back to the foreground.
-  Future<void> reload() async {
+  ///
+  /// Calls that arrive while a reload is running are folded into one more
+  /// pass after it, so a burst of changes (resume, background work, a tap)
+  /// re-reads the library and rebuilds every screen once instead of each time.
+  Future<void> reload() {
+    if (_reloading != null) {
+      _reloadAgain = true;
+      return _reloading!;
+    }
+    return _reloading = _reloadLoop();
+  }
+
+  Future<void> _reloadLoop() async {
+    try {
+      do {
+        _reloadAgain = false;
+        await _read();
+      } while (_reloadAgain);
+    } finally {
+      // Cleared before the loop's future completes, so a call made from here
+      // on starts a fresh read instead of waiting on one that is finished.
+      _reloading = null;
+    }
+    notifyListeners();
+  }
+
+  Future<void> _read() async {
     folders = await repo.folders();
     recent = await repo.posts(limit: 12);
     platforms = await repo.platforms();
@@ -58,7 +87,6 @@ class Store extends ChangeNotifier {
     favorites = fav;
     unwatched = todo;
     tags = await repo.topTags();
-    notifyListeners();
   }
 
   /// Runs a write, refreshes the UI, then syncs in the background.
@@ -72,7 +100,9 @@ class Store extends ChangeNotifier {
   Future<void> background() async {
     var changed = false;
     try {
-      changed = await queue.process();
+      // Show each finished step (previews, then AI descriptions) as it lands
+      // rather than only once the whole queue is done.
+      changed = await queue.process(onProgress: reload);
       changed = await sync.sync() || changed;
     } catch (e) {
       debugPrint('background work failed: $e');

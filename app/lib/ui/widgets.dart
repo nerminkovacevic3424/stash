@@ -101,12 +101,22 @@ class PostImage extends StatelessWidget {
       ),
     );
     if (url == null) return placeholder;
-    return Image(
-      image: postImageProvider(url!),
-      fit: BoxFit.cover,
-      gaplessPlayback: true,
-      frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : placeholder,
-      errorBuilder: (_, _, _) => placeholder,
+    return LayoutBuilder(
+      builder: (context, box) {
+        // Decode at the size the image is shown, not the size it was
+        // uploaded (covers are often 720×1280 or larger). Full-size decodes
+        // made grids stutter while scrolling and filled the image cache.
+        final side = box.biggest.longestSide;
+        // (Browsers decode images themselves; leave web alone.)
+        final px = !kIsWeb && side.isFinite ? (side * MediaQuery.devicePixelRatioOf(context)).ceil() : null;
+        return Image(
+          image: ResizeImage.resizeIfNeeded(px, null, postImageProvider(url!)),
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : placeholder,
+          errorBuilder: (_, _, _) => placeholder,
+        );
+      },
     );
   }
 }

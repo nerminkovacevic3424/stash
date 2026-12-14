@@ -2,6 +2,8 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+import { brotliCompressSync, gzipSync, constants as zlib } from 'node:zlib';
 import { extractUrl, resolve } from './lib/urls.js';
 import { fetchMetadata } from './lib/metadata.js';
 import { suggestFolder } from './lib/suggest.js';
@@ -87,7 +89,31 @@ const TYPES = {
   '.ttf': 'font/ttf',
 };
 
-async function serveStatic(path, res) {
+// Files are read and compressed once per process: they only change on deploy.
+// main.dart.js alone is over 4 MB, so sending it uncompressed and re-reading it
+// from disk on every visit made the web app slow to open.
+const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.json', '.wasm', '.css', '.svg', '.otf', '.ttf']);
+const files = new Map(); // file -> Promise<{ body, br, gzip, etag }>
+
+function loadFile(file) {
+  let entry = files.get(file);
+  if (!entry) {
+    entry = readFile(join(PUBLIC, file)).then((body) => {
+      const small = body.length < 1024 || !COMPRESSIBLE.has(extname(file));
+      return {
+        body,
+        br: small ? null : brotliCompressSync(body, { params: { [zlib.BROTLI_PARAM_QUALITY]: 9 } }),
+        gzip: small ? null : gzipSync(body, { level: 9 }),
+        etag: `"${createHash('sha1').update(body).digest('base64url')}"`,
+      };
+    });
+    entry.catch(() => files.delete(file)); // a missing file may appear later
+    files.set(file, entry);
+  }
+  return entry;
+}
+
+async function serveStatic(path, req, res) {
   let rel;
   try {
     rel = decodeURIComponent(path).replace(/^\/+/, '');
@@ -97,18 +123,37 @@ async function serveStatic(path, res) {
   if (rel.split(/[\\/]/).includes('..')) return send(res, 400, { error: 'bad path' });
   // A path with no file extension is a page inside the app: answer with the app itself.
   const file = rel === '' || !extname(rel) ? 'index.html' : rel;
+  let f;
   try {
-    const body = await readFile(join(PUBLIC, file));
-    // The entry files change on every release; everything else can be cached for a day.
-    const fresh = file === 'index.html' || /^(flutter_bootstrap|flutter_service_worker|main\.dart|version)\b/.test(file);
-    res.writeHead(200, {
-      'content-type': TYPES[extname(file)] ?? 'application/octet-stream',
-      'cache-control': fresh ? 'no-cache' : 'public, max-age=86400',
-    });
-    res.end(body);
+    f = await loadFile(file);
   } catch {
-    send(res, 404, { error: 'not found' });
+    return send(res, 404, { error: 'not found' });
   }
+  // The entry files change on every release; everything else can be cached for a day.
+  const fresh = file === 'index.html' || /^(flutter_bootstrap|flutter_service_worker|main\.dart|version)\b/.test(file);
+  const headers = {
+    'content-type': TYPES[extname(file)] ?? 'application/octet-stream',
+    'cache-control': fresh ? 'no-cache' : 'public, max-age=86400',
+    etag: f.etag,
+    vary: 'accept-encoding',
+  };
+  // "no-cache" files are revalidated on each visit; unchanged ones cost a 304.
+  if (req.headers['if-none-match'] === f.etag) {
+    res.writeHead(304, headers);
+    return res.end();
+  }
+  const accept = String(req.headers['accept-encoding'] ?? '');
+  let body = f.body;
+  if (f.br && /\bbr\b/.test(accept)) {
+    body = f.br;
+    headers['content-encoding'] = 'br';
+  } else if (f.gzip && /\bgzip\b/.test(accept)) {
+    body = f.gzip;
+    headers['content-encoding'] = 'gzip';
+  }
+  headers['content-length'] = body.length;
+  res.writeHead(200, headers);
+  res.end(req.method === 'HEAD' ? undefined : body);
 }
 
 /** Runs an AI helper; on any failure logs it and answers with `fallback`. */
@@ -150,7 +195,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && path === '/health') return send(res, 200, { ok: true });
 
-    if (req.method === 'GET' && !path.startsWith('/v1/')) return serveStatic(path, res);
+    if ((req.method === 'GET' || req.method === 'HEAD') && !path.startsWith('/v1/')) return serveStatic(path, req, res);
 
     const handler = routes[`${req.method} ${path}`];
     if (!handler) return send(res, 404, { error: 'not found' });
@@ -166,6 +211,8 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, () => {
   console.log(`stash backend on :${PORT}`);
+  // Compress the big entry files now, not while the first visitor waits.
+  for (const f of ['index.html', 'main.dart.js', 'flutter_bootstrap.js', 'sqlite3.wasm']) loadFile(f).catch(() => {});
   if (!process.env.ANTHROPIC_API_KEY) console.log('  ANTHROPIC_API_KEY not set — AI suggestions disabled');
   if (!process.env.META_APP_TOKEN) console.log('  META_APP_TOKEN not set — Instagram uses Open Graph only');
 });

@@ -413,6 +413,52 @@ void main() {
     expect((await repo.posts(query: 'quick creamy')), hasLength(1));
   });
 
+  test('queue works through a backlog in parallel without duplicating new folders', () async {
+    api.online = false;
+    for (var i = 0; i < 6; i++) {
+      await (await share('https://www.instagram.com/reel/BACKLOG$i/')).save('');
+    }
+    api.online = true;
+    api.delay = const Duration(milliseconds: 50);
+    api.answer = (_) => const FolderSuggestion.create('Recipes', '🍳');
+    var progress = 0;
+    final watch = Stopwatch()..start();
+    expect(await PendingQueue(repo, api, Suggester(repo, api)).process(onProgress: () async => progress++), isTrue);
+    // Six 50 ms previews, four at a time, take two rounds rather than six.
+    expect(watch.elapsedMilliseconds, lessThan(250));
+    expect(progress, 2); // once after previews, once after descriptions
+
+    final recipes = (await repo.folders()).where((f) => f.name == 'Recipes').toList();
+    expect(recipes, hasLength(1));
+    expect(await repo.posts(folderId: recipes.single.id), hasLength(6));
+  });
+
+  test('hot queries use an index instead of reading every post', () async {
+    Future<String> plan(String sql) async =>
+        (await repo.db.rawQuery('EXPLAIN QUERY PLAN $sql')).map((r) => r['detail']).join(' | ');
+    expect(
+      await plan("SELECT * FROM posts WHERE deleted = 0 AND (url IN ('a') OR source_url IN ('a'))"),
+      allOf(contains('posts_url'), contains('posts_source_url')),
+    );
+    expect(
+      await plan('SELECT * FROM posts WHERE deleted = 0 ORDER BY created_at DESC LIMIT 12'),
+      contains('posts_recent'),
+    );
+    expect(
+      await plan('SELECT * FROM posts WHERE deleted = 0 AND meta_status = 0 ORDER BY created_at'),
+      contains('posts_pending_meta'),
+    );
+    expect(
+      await plan('SELECT * FROM posts WHERE deleted = 0 AND ai_status = 0 AND meta_status != 0 ORDER BY created_at'),
+      contains('posts_pending_ai'),
+    );
+    expect(await plan('SELECT * FROM posts WHERE dirty = 1'), contains('posts_dirty'));
+    expect(
+      await plan("SELECT * FROM posts WHERE deleted = 0 AND folder_id = 'x' ORDER BY created_at DESC"),
+      contains('posts_folder'),
+    );
+  });
+
   test('queue describes posts filed by author history without moving them', () async {
     final recipes = await repo.createFolder('Recipes');
     final other = await repo.createFolder('Other');

@@ -54,6 +54,11 @@ const schema = <String>[
   'CREATE INDEX IF NOT EXISTS posts_folder ON posts(folder_id, created_at)',
   'CREATE INDEX IF NOT EXISTS posts_url ON posts(url)',
   'CREATE INDEX IF NOT EXISTS posts_author ON posts(platform, author)',
+  // The share sheet's duplicate check matches the as-shared link too; without
+  // this it read every row on each share.
+  'CREATE INDEX IF NOT EXISTS posts_source_url ON posts(source_url)',
+  // "Newest first" lists across all folders (home screen, All posts).
+  'CREATE INDEX IF NOT EXISTS posts_recent ON posts(created_at)',
   // Learned from manual corrections; device-local, never synced.
   '''CREATE TABLE IF NOT EXISTS author_rules(
     platform TEXT NOT NULL,
@@ -68,6 +73,17 @@ const schema = <String>[
     PRIMARY KEY(keyword, folder_id))''',
   'CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT)',
   "INSERT OR IGNORE INTO folders(id, name, emoji, color, sort_order, created_at, updated_at) VALUES('unsorted', 'Unsorted', '📥', 0, -1, 0, 0)",
+];
+
+/// Indexes on columns that older databases only gain through the migrations
+/// in [Repo.open], so they are created after those run.
+const lateIndexes = <String>[
+  // Small partial indexes for the background queue and sync, which otherwise
+  // scanned the whole table on every launch and resume.
+  'CREATE INDEX IF NOT EXISTS posts_pending_meta ON posts(created_at) WHERE deleted = 0 AND meta_status = 0',
+  'CREATE INDEX IF NOT EXISTS posts_pending_ai ON posts(created_at) WHERE deleted = 0 AND ai_status = 0',
+  'CREATE INDEX IF NOT EXISTS posts_dirty ON posts(id) WHERE dirty = 1',
+  'CREATE INDEX IF NOT EXISTS folders_dirty ON folders(id) WHERE dirty = 1',
 ];
 
 int _now() => DateTime.now().millisecondsSinceEpoch;
@@ -130,6 +146,9 @@ class Repo {
           for (final e in added.entries) {
             if (!have.contains(e.key)) await db.execute('ALTER TABLE posts ADD COLUMN ${e.key} ${e.value}');
           }
+          for (final sql in lateIndexes) {
+            await db.execute(sql);
+          }
         },
       ),
     );
@@ -152,16 +171,41 @@ class Repo {
     final rows = await db.rawQuery('''
       SELECT f.*, (SELECT COUNT(*) FROM posts p WHERE p.folder_id = f.id AND p.deleted = 0) AS cnt
       FROM folders f WHERE f.deleted = 0 ORDER BY f.sort_order, f.created_at''');
-    final coverRows = await db.rawQuery('''
-      SELECT folder_id, thumbnail_url FROM (
-        SELECT folder_id, thumbnail_url, ROW_NUMBER() OVER (PARTITION BY folder_id ORDER BY created_at DESC) AS n
-        FROM posts WHERE deleted = 0 AND thumbnail_url IS NOT NULL)
-      WHERE n <= 3 ORDER BY n''');
-    final covers = <String, List<String>>{};
-    for (final r in coverRows) {
-      covers.putIfAbsent(r['folder_id'] as String, () => []).add(r['thumbnail_url'] as String);
-    }
+    // Three newest covers per folder. One small indexed lookup per folder
+    // (sent together in one batch) instead of ranking every post in a window.
+    final covers = await _newestPerFolder(
+      [for (final r in rows) r['id'] as String],
+      'thumbnail_url',
+      'thumbnail_url IS NOT NULL',
+    );
     return [for (final r in rows) Folder.fromRow(r, covers: covers[r['id']] ?? const [])];
+  }
+
+  /// Up to [n] values of [column] from each folder's newest posts matching [filter].
+  Future<Map<String, List<String>>> _newestPerFolder(
+    List<String> folderIds,
+    String column,
+    String filter, {
+    int n = 3,
+  }) async {
+    if (folderIds.isEmpty) return {};
+    final b = db.batch();
+    for (final id in folderIds) {
+      b.query(
+        'posts',
+        columns: [column],
+        where: 'folder_id = ? AND deleted = 0 AND $filter',
+        whereArgs: [id],
+        orderBy: 'created_at DESC',
+        limit: n,
+      );
+    }
+    final results = await b.commit();
+    return {
+      for (var i = 0; i < folderIds.length; i++)
+        if ((results[i] as List).isNotEmpty)
+          folderIds[i]: [for (final r in results[i] as List) (r as Map)[column] as String],
+    };
   }
 
   Future<Folder?> folder(String id) async {
@@ -575,16 +619,12 @@ class Repo {
 
   /// Up to three recent captions per folder, as context for the LLM.
   Future<Map<String, List<String>>> folderExamples() async {
-    final r = await db.rawQuery('''
-      SELECT folder_id, caption FROM (
-        SELECT folder_id, caption, ROW_NUMBER() OVER (PARTITION BY folder_id ORDER BY created_at DESC) AS n
-        FROM posts WHERE deleted = 0 AND caption IS NOT NULL AND caption != '')
-      WHERE n <= 3''');
-    final out = <String, List<String>>{};
-    for (final row in r) {
-      out.putIfAbsent(row['folder_id'] as String, () => []).add(row['caption'] as String);
-    }
-    return out;
+    final ids = await db.query('folders', columns: ['id'], where: 'deleted = 0');
+    return _newestPerFolder(
+      [for (final r in ids) r['id'] as String],
+      'caption',
+      "caption IS NOT NULL AND caption != ''",
+    );
   }
 
   /// The strongest learned keyword → folder pairs, as hints for the LLM.

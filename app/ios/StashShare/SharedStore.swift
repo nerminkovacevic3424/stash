@@ -26,6 +26,14 @@ final class SharedStore {
     private var db: OpaquePointer?
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
+    /// Indexes on migrated columns, created after the migrations (`lateIndexes` in repo.dart).
+    private static let lateIndexes = [
+        "CREATE INDEX IF NOT EXISTS posts_pending_meta ON posts(created_at) WHERE deleted = 0 AND meta_status = 0",
+        "CREATE INDEX IF NOT EXISTS posts_pending_ai ON posts(created_at) WHERE deleted = 0 AND ai_status = 0",
+        "CREATE INDEX IF NOT EXISTS posts_dirty ON posts(id) WHERE dirty = 1",
+        "CREATE INDEX IF NOT EXISTS folders_dirty ON folders(id) WHERE dirty = 1",
+    ]
+
     private static let schema = [
         """
         CREATE TABLE IF NOT EXISTS folders(
@@ -50,6 +58,8 @@ final class SharedStore {
         "CREATE INDEX IF NOT EXISTS posts_folder ON posts(folder_id, created_at)",
         "CREATE INDEX IF NOT EXISTS posts_url ON posts(url)",
         "CREATE INDEX IF NOT EXISTS posts_author ON posts(platform, author)",
+        "CREATE INDEX IF NOT EXISTS posts_source_url ON posts(source_url)",
+        "CREATE INDEX IF NOT EXISTS posts_recent ON posts(created_at)",
         """
         CREATE TABLE IF NOT EXISTS author_rules(
           platform TEXT NOT NULL, author TEXT NOT NULL, folder_id TEXT NOT NULL,
@@ -90,6 +100,7 @@ final class SharedStore {
         for (name, type) in added where !columns.contains(name) {
             run("ALTER TABLE posts ADD COLUMN \(name) \(type)")
         }
+        for sql in Self.lateIndexes { run(sql) }
         // sqflite tracks its schema version here; set it so the app does not re-run onCreate.
         if (query("PRAGMA user_version").first?["user_version"] as? Int64 ?? 0) == 0 {
             run("PRAGMA user_version = 1")

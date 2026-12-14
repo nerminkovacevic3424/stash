@@ -90,18 +90,21 @@ class SyncService {
           .gt('server_updated_at', cursor)
           .order('server_updated_at')
           .range(from, from + 499);
-      for (final remote in rows) {
-        maxSeen = remote['server_updated_at'] as String;
-        changed = await _apply(table, remote, cols) || changed;
-      }
+      // One transaction per page: a first sync of a big library otherwise
+      // committed (and flushed to disk) once per row.
+      await repo.db.transaction((txn) async {
+        for (final remote in rows) {
+          changed = await _apply(txn, table, remote, cols) || changed;
+        }
+      });
+      if (rows.isNotEmpty) maxSeen = rows.last['server_updated_at'] as String;
       if (rows.length < 500) break;
     }
     await repo.setKv(key, maxSeen);
     return changed;
   }
 
-  Future<bool> _apply(String table, Map<String, dynamic> remote, List<String> cols) async {
-    final db = repo.db;
+  Future<bool> _apply(DatabaseExecutor db, String table, Map<String, dynamic> remote, List<String> cols) async {
     final id = remote['id'] as String;
     final local = await db.query(table, columns: ['updated_at'], where: 'id = ?', whereArgs: [id]);
     if (local.isNotEmpty && (local.first['updated_at'] as int) >= (remote['updated_at'] as int)) return false;
