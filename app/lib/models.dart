@@ -8,6 +8,7 @@ enum Platform2 {
   youtube('YouTube'),
   facebook('Facebook'),
   x('X'),
+  pinterest('Pinterest'),
 
   /// Any other site. Show `sourceLabel(platform, url)` instead of this label.
   other('Web');
@@ -66,6 +67,7 @@ class Post {
     this.authorName,
     this.caption,
     this.thumbnailUrl,
+    this.media = const [],
     this.note,
     this.aiDescription,
     this.favorite = false,
@@ -92,6 +94,9 @@ class Post {
   final String? authorName;
   final String? caption;
   final String? thumbnailUrl;
+
+  /// Every photo of a carousel, photo post or Pinterest board; empty for a single picture or video.
+  final List<String> media;
   final String? note;
 
   /// One-sentence summary written by the AI from the caption and cover image.
@@ -127,6 +132,7 @@ class Post {
     authorName: r['author_name'] as String?,
     caption: r['caption'] as String?,
     thumbnailUrl: r['thumbnail_url'] as String?,
+    media: decodeMedia(r['media'] as String?),
     note: r['note'] as String?,
     aiDescription: r['ai_description'] as String?,
     favorite: r['favorite'] == 1,
@@ -158,6 +164,7 @@ class PostMeta {
     this.authorName,
     this.caption,
     this.thumbnailUrl,
+    this.media = const [],
     this.hashtags = const [],
     this.ok = false,
   });
@@ -168,6 +175,9 @@ class PostMeta {
   final String? authorName;
   final String? caption;
   final String? thumbnailUrl;
+
+  /// Every photo of a carousel, photo post or board (empty otherwise).
+  final List<String> media;
   final List<String> hashtags;
 
   /// False when the backend reached the platform but got nothing useful back.
@@ -180,6 +190,10 @@ class PostMeta {
     authorName: j['authorName'] as String?,
     caption: j['caption'] as String?,
     thumbnailUrl: j['thumbnailUrl'] as String?,
+    media: [
+      for (final u in (j['media'] as List? ?? const []))
+        if (u is String && u.startsWith('https://')) u,
+    ],
     hashtags: ((j['hashtags'] as List?) ?? const []).cast<String>(),
     ok: j['ok'] == true,
   );
@@ -274,3 +288,16 @@ class FolderContext {
     'tags': tags,
   };
 }
+
+/// A post's photo list, stored as JSON text.
+List<String> decodeMedia(String? json) {
+  if (json == null || json.isEmpty) return const [];
+  try {
+    final list = jsonDecode(json);
+    return list is List ? [for (final u in list) if (u is String && u.startsWith('https://')) u] : const [];
+  } catch (_) {
+    return const [];
+  }
+}
+
+String? encodeMedia(List<String> media) => media.length > 1 ? jsonEncode(media) : null;

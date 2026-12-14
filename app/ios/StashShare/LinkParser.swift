@@ -30,9 +30,23 @@ enum LinkParser {
         "share_id", "share_url", "sfnsn", "is_from_webapp", "sender_device", "web_id",
     ]
 
-    /// "instagram", "tiktok", "youtube", "facebook", "x" or "other".
+    /// pinterest.com and its country sites (de.pinterest.com, pinterest.co.uk, ...).
+    private static let pinterestHost = try! NSRegularExpression(
+        pattern: "^(?:[a-z]{2,3}\\.)?pinterest\\.(?:com|[a-z]{2}|co\\.[a-z]{2}|com\\.[a-z]{2})$")
+    /// First path segments on Pinterest that are pages, not people.
+    private static let pinReserved: Set = [
+        "pin", "search", "ideas", "today", "explore", "settings", "business", "login", "topics", "categories",
+        "videos", "shopping", "news_hub", "resource", "url_shortener", "about", "password", "signup",
+    ]
+
+    /// "instagram", "tiktok", "youtube", "facebook", "x", "pinterest" or "other".
     static func platform(ofHost host: String) -> String {
-        hosts.first { $0.1.contains(host.lowercased()) }?.0 ?? "other"
+        let h = host.lowercased()
+        if let found = hosts.first(where: { $0.1.contains(h) }) { return found.0 }
+        if h == "pin.it" || pinterestHost.firstMatch(in: h, range: NSRange(h.startIndex..., in: h)) != nil {
+            return "pinterest"
+        }
+        return "other"
     }
 
     private static func parse(_ raw: String) -> URLComponents? {
@@ -133,6 +147,19 @@ enum LinkParser {
                 return link("https://x.com/\(seg[0])/status/\(seg[2])", author: seg[0].lowercased())
             }
             return link(clean(comps, host: "x.com"))
+        case "pinterest":
+            if host == "pin.it" || seg.first == "url_shortener" {
+                return link("https://\(host)\(comps.path)", needsResolve: true)
+            }
+            if seg.count >= 2, seg[0] == "pin",
+               let r = seg[1].range(of: "\\d{5,}$", options: .regularExpression) {
+                return link("https://www.pinterest.com/pin/\(seg[1][r])/")
+            }
+            let person = seg.first.flatMap { !pinReserved.contains($0.lowercased()) && !$0.hasPrefix("_") ? $0 : nil }
+            if let person, seg.count >= 2, !seg[1].hasPrefix("_") {
+                return link("https://www.pinterest.com/\(person)/\(seg[1])/", author: person.lowercased())
+            }
+            return link("https://www.pinterest.com/" + seg.map { $0 + "/" }.joined(), author: person?.lowercased())
         default:
             return link(clean(comps))
         }
@@ -146,6 +173,7 @@ enum LinkParser {
         case "youtube": return "YouTube"
         case "facebook": return "Facebook"
         case "x": return "X"
+        case "pinterest": return "Pinterest"
         default:
             let host = URLComponents(string: link.url)?.host ?? "Web"
             return host.replacingOccurrences(of: "^(www|m|mobile)\\.", with: "", options: .regularExpression)

@@ -17,12 +17,20 @@ const HOSTS = {
   x: ['x.com', 'www.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com'],
 };
 const TT_SHORT_HOSTS = new Set(['vm.tiktok.com', 'vt.tiktok.com']);
+// pinterest.com and its country sites (de.pinterest.com, pinterest.co.uk, ...), plus pin.it short links.
+const PINTEREST_HOST = /^(?:[a-z]{2,3}\.)?pinterest\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/;
+// First path segments on Pinterest that are pages, not people.
+const PIN_RESERVED = new Set([
+  'pin', 'search', 'ideas', 'today', 'explore', 'settings', 'business', 'login', 'topics', 'categories', 'videos',
+  'shopping', 'news_hub', 'resource', 'url_shortener', 'about', 'password', 'signup',
+]);
 
 const UA = 'StashLinkPreview/1.0 (link preview fetcher)';
 
 export function platformOfHost(host) {
   host = host.toLowerCase();
   for (const [platform, hosts] of Object.entries(HOSTS)) if (hosts.includes(host)) return platform;
+  if (host === 'pin.it' || PINTEREST_HOST.test(host)) return 'pinterest';
   return null;
 }
 
@@ -106,6 +114,18 @@ export function canonicalize(raw) {
         return link(`https://x.com/${seg[0]}/status/${seg[2]}`, { author: seg[0].toLowerCase() });
       }
       return link(clean(u, 'x.com', []));
+    case 'pinterest': {
+      if (host === 'pin.it' || seg[0] === 'url_shortener') return link(`https://${host}${u.pathname}`, { needsResolve: true });
+      // /pin/123/ and the newer /pin/some-title--123/
+      const pin = seg[0] === 'pin' ? seg[1]?.match(/(\d{5,})$/)?.[1] : null;
+      if (pin) return link(`https://www.pinterest.com/pin/${pin}/`);
+      const person = seg[0] && !PIN_RESERVED.has(seg[0].toLowerCase()) && !seg[0].startsWith('_') ? seg[0] : null;
+      // /user/board/ (a section's address, /user/board/section/, saves the whole board)
+      if (person && seg[1] && !seg[1].startsWith('_')) {
+        return link(`https://www.pinterest.com/${person}/${seg[1]}/`, { author: person.toLowerCase() });
+      }
+      return link(`https://www.pinterest.com/${seg.join('/')}${seg.length ? '/' : ''}`, { author: person?.toLowerCase() ?? null });
+    }
   }
   return null;
 }

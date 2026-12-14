@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../config.dart';
 import '../models.dart';
 import 'device_meta.dart';
+import 'link_parser.dart';
 
 /// Thrown when the backend could not be reached (offline, timeout, 5xx).
 class Unreachable implements Exception {}
@@ -141,7 +142,8 @@ class Api {
     } catch (_) {
       deviceReached = false;
     }
-    if (local != null && local.ok) return local;
+    // Carousels and boards: only the server lists every photo, so ask it even when the phone got a preview.
+    if (local != null && local.ok && !mayHaveSlides(url)) return local;
     try {
       final j = await _post('/v1/metadata', {'url': url}, timeout);
       final remote = j == null ? null : PostMeta.fromJson(j);

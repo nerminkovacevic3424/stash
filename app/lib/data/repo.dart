@@ -34,6 +34,7 @@ const schema = <String>[
     author_name TEXT,
     caption TEXT,
     thumbnail_url TEXT,
+    media TEXT,
     note TEXT,
     folder_id TEXT NOT NULL,
     created_at INTEGER NOT NULL,
@@ -155,6 +156,7 @@ class Repo {
             'ai_place': 'TEXT',
             'extract_status': 'INTEGER NOT NULL DEFAULT 0',
             'remind_at': 'INTEGER',
+            'media': 'TEXT',
           };
           for (final e in added.entries) {
             if (!have.contains(e.key)) await db.execute('ALTER TABLE posts ADD COLUMN ${e.key} ${e.value}');
@@ -363,6 +365,7 @@ class Repo {
       'author_name': meta?.authorName,
       'caption': meta?.caption,
       'thumbnail_url': meta?.thumbnailUrl,
+      'media': meta == null ? null : encodeMedia(meta.media),
       'note': _blankToNull(note),
       'folder_id': folderId,
       'created_at': now,
@@ -394,12 +397,21 @@ class Repo {
     }
     await db.rawUpdate(
       '''UPDATE posts SET url = ?, author = COALESCE(?, author), author_name = COALESCE(?, author_name),
-           caption = COALESCE(?, caption), thumbnail_url = COALESCE(?, thumbnail_url),
+           caption = COALESCE(?, caption), thumbnail_url = COALESCE(?, thumbnail_url), media = COALESCE(?, media),
            meta_status = ?, meta_attempts = meta_attempts + 1, updated_at = ?, dirty = 1
          WHERE id = ?''',
-      [meta.url, meta.author, meta.authorName, meta.caption, meta.thumbnailUrl, meta.ok ? 1 : 0, now, postId],
+      [meta.url, meta.author, meta.authorName, meta.caption, meta.thumbnailUrl, encodeMedia(meta.media), meta.ok ? 1 : 0, now, postId],
     );
     await _giveUpIfStale(postId);
+  }
+
+  /// Fresh picture addresses for a post (Instagram's and TikTok's expire).
+  Future<void> setPictures(String postId, String? thumbnail, List<String> media) async {
+    await db.rawUpdate(
+      '''UPDATE posts SET thumbnail_url = COALESCE(?, thumbnail_url), media = COALESCE(?, media), updated_at = ?, dirty = 1
+         WHERE id = ?''',
+      [thumbnail, encodeMedia(media), _now(), postId],
+    );
   }
 
   /// The backend answered but had nothing for this post.

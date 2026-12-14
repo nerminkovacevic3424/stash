@@ -73,6 +73,25 @@ class Attachment {
   String? str(String k) => json[k] as String?;
 }
 
+/// What the server found at the first link in a message.
+class LinkPreview {
+  const LinkPreview(this.json);
+  final Map<String, dynamic> json;
+  String get url => json['url'] as String? ?? '';
+  String? get site => json['site'] as String?;
+  String? get title => json['title'] as String?;
+  String? get description => json['description'] as String?;
+  String? get image {
+    final i = json['image'];
+    return i is String && i.startsWith('https://') ? i : null;
+  }
+
+  /// Set for Instagram, TikTok, YouTube, Pinterest and the other supported apps.
+  String? get platform => json['platform'] as String?;
+  String? get author => json['author'] as String?;
+  int get photos => (json['photos'] as num?)?.toInt() ?? 0;
+}
+
 class Message {
   Message({
     required this.id,
@@ -84,6 +103,7 @@ class Message {
     required this.clientId,
     required this.createdAt,
     required this.deleted,
+    this.preview,
     this.pending,
   });
 
@@ -96,6 +116,9 @@ class Message {
   final String? clientId;
   final DateTime createdAt;
   final bool deleted;
+
+  /// Arrives a moment after the message, as the same message sent again.
+  final LinkPreview? preview;
 
   /// Only on this device: 'sending' or 'failed'.
   final String? pending;
@@ -110,6 +133,7 @@ class Message {
     clientId: j['clientId'] as String?,
     createdAt: DateTime.parse(j['createdAt'] as String).toLocal(),
     deleted: j['deleted'] == true,
+    preview: j['preview'] is Map<String, dynamic> ? LinkPreview(j['preview'] as Map<String, dynamic>) : null,
   );
 
   Message copyWith({String? pending}) => Message(
@@ -122,6 +146,7 @@ class Message {
     clientId: clientId,
     createdAt: createdAt,
     deleted: deleted,
+    preview: preview,
     pending: pending,
   );
 }

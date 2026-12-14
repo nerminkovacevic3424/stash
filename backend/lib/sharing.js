@@ -1,11 +1,20 @@
 import { fail } from './accounts.js';
 import { person, userId } from './social.js';
 import { randomBytes } from 'node:crypto';
+import { MEDIA } from './sync.js';
 
 const ROLES = new Set(['viewer', 'editor']);
 export const MAX_MEMBERS = 50;
 const SHARED_POSTS_LIMIT = 2000;
 
+/** A post's photo list from another person's device, or null if it is not one. */
+const safeMedia = (v) => {
+  try {
+    return MEDIA(v);
+  } catch {
+    return null;
+  }
+};
 const text = (v, max) => (v == null || v === '' ? null : String(v).slice(0, max));
 const folderId = (v) => {
   const id = String(v ?? '');
@@ -239,7 +248,7 @@ export class Sharing {
     const id = folderId(f);
     const { folder, role } = await this.role(user, ownerId, id);
     const { rows } = await this.db.query(
-      `select p.id, p.url, p.source_url, p.platform, p.author, p.author_name, p.caption, p.thumbnail_url,
+      `select p.id, p.url, p.source_url, p.platform, p.author, p.author_name, p.caption, p.thumbnail_url, p.media,
               p.ai_description, p.tags, p.ai_points, p.ai_place, p.created_at, p.updated_at,
               a.id as by_id, a.name as by_name, a.username as by_username, a.avatar_v as by_avatar
        from posts p left join users a on a.id = p.added_by
@@ -296,12 +305,12 @@ export class Sharing {
       const newId = `shr_${randomBytes(9).toString('base64url')}`;
       await c.query(
         `insert into posts (user_id, id, url, source_url, platform, author, author_name, caption, thumbnail_url,
-                            ai_description, tags, folder_id, created_at, updated_at, added_by)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13, $14)`,
+                            ai_description, tags, folder_id, created_at, updated_at, added_by, media)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13, $14, $15)`,
         [
           ownerId, newId, url, text(post.source_url, 4000) ?? url, text(post.platform, 32) ?? 'other',
           text(post.author, 200), text(post.author_name, 400), text(post.caption, 20000), text(post.thumbnail_url, 4000),
-          text(post.ai_description, 2000), text(post.tags, 2000), id, now, user.id,
+          text(post.ai_description, 2000), text(post.tags, 2000), id, now, user.id, safeMedia(post.media),
         ],
       );
       return { id: newId, existing: false };

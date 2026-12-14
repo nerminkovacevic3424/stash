@@ -12,6 +12,19 @@ const INT = (v) => {
   return Math.trunc(n);
 };
 const BOOL = (v) => v === true || v === 1 || v === '1';
+/** A JSON list of https addresses, as text. */
+export const MEDIA = (v) => {
+  if (v == null || v === '') return null;
+  let list;
+  try {
+    list = typeof v === 'string' ? JSON.parse(v) : v;
+  } catch {
+    throw fail(422, 'bad media');
+  }
+  if (!Array.isArray(list)) throw fail(422, 'bad media');
+  const clean = list.filter((u) => typeof u === 'string' && /^https:\/\//.test(u) && u.length <= 2000).slice(0, 50);
+  return JSON.stringify(clean);
+};
 
 const TABLES = {
   folders: {
@@ -22,9 +35,12 @@ const TABLES = {
     id: REQ(64), url: REQ(4000), source_url: REQ(4000), platform: REQ(32), author: TEXT(200), author_name: TEXT(400),
     caption: TEXT(20000), thumbnail_url: TEXT(4000), note: TEXT(10000), ai_description: TEXT(2000), favorite: INT,
     watched: INT, tags: TEXT(2000), ai_points: TEXT(20000), ai_place: TEXT(400), folder_id: REQ(64),
-    created_at: INT, updated_at: INT, deleted: BOOL,
+    created_at: INT, updated_at: INT, deleted: BOOL, media: MEDIA,
   },
 };
+
+/** Columns older apps do not know: a row they send without one keeps the stored value. */
+const KEEP_IF_MISSING = new Set(['media']);
 
 function table(name) {
   if (!Object.hasOwn(TABLES, name)) throw fail(422, 'unknown table');
@@ -78,7 +94,9 @@ export class Sync {
     for (const row of clean) {
       values.push(`($1, ${row.map((v) => { params.push(v); return `$${params.length}`; }).join(', ')})`);
     }
-    const updates = cols.filter((c) => c !== 'id').map((c) => `${c} = excluded.${c}`);
+    const updates = cols
+      .filter((c) => c !== 'id')
+      .map((c) => (KEEP_IF_MISSING.has(c) ? `${c} = coalesce(excluded.${c}, ${name}.${c})` : `${c} = excluded.${c}`));
     const sql = `insert into ${name} (user_id, ${cols.join(', ')}) values ${values.join(', ')}
       on conflict (user_id, id) do update set ${updates.join(', ')}, seq = nextval('sync_seq')
       where ${name}.updated_at <= excluded.updated_at`;

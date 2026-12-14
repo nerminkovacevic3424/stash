@@ -27,6 +27,47 @@ Future<String> _save(Repo repo, String url, String folderId, {String? note}) => 
 void main() {
   sqfliteFfiInit();
 
+  test('Pinterest links: pins, boards and short links', () {
+    final pin = canonicalize('https://de.pinterest.com/pin/pasta-salad--123456789012/?utm=x')!;
+    expect(pin.platform, Platform2.pinterest);
+    expect(pin.url, 'https://www.pinterest.com/pin/123456789012/');
+    final board = canonicalize('https://www.pinterest.co.uk/Ana_Lee/dinner-ideas/quick/?invite=1')!;
+    expect(board.url, 'https://www.pinterest.com/Ana_Lee/dinner-ideas/');
+    expect(board.author, 'ana_lee');
+    expect(canonicalize('https://pin.it/3xYz')!.needsResolve, isTrue);
+    expect(canonicalize('https://www.pinterest.com/ideas/pasta/123/')!.author, isNull);
+    expect(mayHaveSlides('https://www.instagram.com/p/ABC/'), isTrue);
+    expect(mayHaveSlides('https://www.tiktok.com/@a/photo/123'), isTrue);
+    expect(mayHaveSlides('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), isFalse);
+  });
+
+  test('photo lists are saved, kept by older syncs and refreshed', () async {
+    final repo = await _open();
+    final id = await repo.insertPost(
+      link: canonicalize('https://www.instagram.com/p/ABC/')!,
+      sourceUrl: 'https://www.instagram.com/p/ABC/',
+      folderId: unsortedId,
+      meta: const PostMeta(
+        url: 'https://www.instagram.com/p/ABC/',
+        resolved: true,
+        thumbnailUrl: 'https://img/1.jpg',
+        media: ['https://img/1.jpg', 'https://img/2.jpg', 'https://img/3.jpg'],
+        ok: true,
+      ),
+    );
+    expect((await repo.post(id))!.media, hasLength(3));
+    await repo.setPictures(id, 'https://img/new1.jpg', ['https://img/new1.jpg', 'https://img/new2.jpg']);
+    final p = (await repo.post(id))!;
+    expect(p.thumbnailUrl, 'https://img/new1.jpg');
+    expect(p.media, ['https://img/new1.jpg', 'https://img/new2.jpg']);
+    // A refresh that found no list keeps the old one.
+    await repo.setPictures(id, null, const []);
+    expect((await repo.post(id))!.media, hasLength(2));
+    expect(decodeMedia('{oops'), isEmpty);
+    expect(decodeMedia('["javascript:x","https://ok/1.jpg"]'), ['https://ok/1.jpg']);
+    await repo.db.close();
+  });
+
   test('deleted posts come back with restore (Undo)', () async {
     final repo = await _open();
     final id = await _save(repo, 'https://www.tiktok.com/@a/video/1', unsortedId);

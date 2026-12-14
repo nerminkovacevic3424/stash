@@ -83,6 +83,8 @@ create table if not exists posts (
   primary key (user_id, id)
 );
 create index if not exists posts_sync on posts (user_id, seq);
+-- Every photo of a carousel, photo post or Pinterest board, as a JSON list of addresses.
+alter table posts add column if not exists media text;
 
 -- ---- social: profiles, friends, shared folders, chat ----
 
@@ -149,6 +151,8 @@ create table if not exists messages (
 );
 create index if not exists messages_conversation on messages (conversation_id, id);
 create unique index if not exists messages_client on messages (sender_id, client_id);
+-- A preview of the first link in a text message, filled in shortly after it is sent.
+alter table messages add column if not exists preview jsonb;
 
 -- People you blocked: they cannot find you, send requests or see your public folders.
 create table if not exists blocks (

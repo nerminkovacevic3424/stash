@@ -6,6 +6,7 @@ import '../models.dart';
 import '../services/link_parser.dart';
 import '../services/reminders.dart';
 import 'folder_screen.dart';
+import 'gallery.dart';
 import 'post_card.dart';
 import 'widgets.dart';
 import 'theme.dart';
@@ -66,18 +67,40 @@ class _PostDetails extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (post.media.length > 1) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(18),
+                child: SizedBox(
+                  height: (MediaQuery.sizeOf(context).height * 0.48).clamp(260.0, 520.0),
+                  child: PhotoGallery(
+                    photos: post.media,
+                    platform: post.platform,
+                    onBroken: () => refreshPictures(store, post),
+                    onTap: () => onAction(PostAction.open),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+            ],
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(18),
-                  child: SizedBox(
-                    width: 112,
-                    height: 140,
-                    child: PostImage(url: post.thumbnailUrl, platform: post.platform, iconSize: 34),
+                if (post.media.length < 2) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: SizedBox(
+                      width: 112,
+                      height: 140,
+                      child: PostImage(
+                        url: post.thumbnailUrl,
+                        platform: post.platform,
+                        iconSize: 34,
+                        onError: () => refreshPictures(store, post),
+                      ),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 16),
+                  const SizedBox(width: 16),
+                ],
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,

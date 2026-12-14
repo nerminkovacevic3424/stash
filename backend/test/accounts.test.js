@@ -155,6 +155,15 @@ test('sync: push, pull with cursor, last write wins, accounts are separate', { s
 
   assert.equal((await pull(other, 'posts')).json.rows.length, 0);
   assert.equal((await pull(other, 'folders')).json.rows.length, 0);
+  // Photo lists: kept when an older app sends the row without one.
+  const photos = JSON.stringify(['https://i.pinimg.com/736x/a.jpg', 'https://i.pinimg.com/736x/b.jpg', 'javascript:alert(1)']);
+  await push(phone, 'posts', [post('p3', 30, { media: photos })]);
+  await push(web, 'posts', [post('p3', 31, { note: 'from an old app' })]);
+  const p3 = (await pull(web, 'posts')).json.rows.find((r) => r.id === 'p3');
+  assert.equal(p3.note, 'from an old app');
+  assert.deepEqual(JSON.parse(p3.media), ['https://i.pinimg.com/736x/a.jpg', 'https://i.pinimg.com/736x/b.jpg']);
+  assert.equal((await push(phone, 'posts', [post('p4', 30, { media: '{oops' })])).status, 422);
+
   assert.equal((await pull(phone, 'users')).status, 422);
   assert.equal((await push(phone, 'posts', [{ id: 'bad' }])).status, 422);
   assert.equal((await pull(undefined, 'posts')).status, 401);

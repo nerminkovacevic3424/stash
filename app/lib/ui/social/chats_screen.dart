@@ -1,11 +1,14 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
+
 import 'package:flutter/material.dart';
 
 import '../../data/store.dart';
 import '../../models.dart';
 import '../../services/social.dart';
 import '../dialogs.dart';
+import '../gallery.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'common.dart';
@@ -811,10 +814,31 @@ class _MessageTile extends StatelessWidget {
     } else if (m.attachment != null) {
       body = AttachmentCard(store: store, attachment: m.attachment!, mine: mine);
     } else {
-      body = Text(m.text, style: TextStyle(color: mine ? scheme.onPrimary : scheme.onSurface, fontSize: 15));
+      body = LinkText(m.text, style: TextStyle(color: mine ? scheme.onPrimary : scheme.onSurface, fontSize: 15));
     }
+    final preview = m.deleted || m.attachment != null ? null : m.preview;
+    // A message that is only the link shows just its card, like Instagram.
+    final cardOnly = preview != null && RegExp(r'^https?://\S+$').hasMatch(m.text.trim());
     final bubble = m.attachment != null && !m.deleted
         ? body
+        : preview != null
+        ? Column(
+            crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!cardOnly)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: mine ? scheme.primary : scheme.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: body,
+                ),
+              LinkPreviewCard(store: store, preview: preview, mine: mine),
+            ],
+          )
         : Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
             decoration: BoxDecoration(
@@ -902,6 +926,167 @@ class Ticks extends StatelessWidget {
 }
 
 /// A post or folder in a chat.
+/// Message text with its web links underlined and tappable.
+class LinkText extends StatefulWidget {
+  const LinkText(this.text, {super.key, this.style});
+  final String text;
+  final TextStyle? style;
+
+  @override
+  State<LinkText> createState() => _LinkTextState();
+}
+
+class _LinkTextState extends State<LinkText> {
+  static final _linkRe = RegExp(r'''https?://[^\s<>"']+''', caseSensitive: false);
+  final _taps = <TapGestureRecognizer>[];
+
+  @override
+  void dispose() {
+    for (final t in _taps) {
+      t.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    for (final t in _taps) {
+      t.dispose();
+    }
+    _taps.clear();
+    final text = widget.text;
+    final spans = <InlineSpan>[];
+    var last = 0;
+    for (final m in _linkRe.allMatches(text)) {
+      final url = m[0]!.replaceFirst(RegExp(r'[).,!?:;]+$'), '');
+      if (m.start > last) spans.add(TextSpan(text: text.substring(last, m.start)));
+      final tap = TapGestureRecognizer()..onTap = () => openUrl(context, url);
+      _taps.add(tap);
+      spans.add(
+        TextSpan(
+          text: url,
+          recognizer: tap,
+          style: const TextStyle(decoration: TextDecoration.underline),
+        ),
+      );
+      last = m.start + url.length;
+    }
+    if (spans.isEmpty) return Text(text, style: widget.style);
+    if (last < text.length) spans.add(TextSpan(text: text.substring(last)));
+    return Text.rich(TextSpan(style: widget.style, children: spans));
+  }
+}
+
+/// A link's preview in a chat: a big picture with the author on top for
+/// posts (like Instagram), a smaller card with the page title for other sites.
+class LinkPreviewCard extends StatelessWidget {
+  const LinkPreviewCard({super.key, required this.store, required this.preview, required this.mine});
+  final Store store;
+  final LinkPreview preview;
+  final bool mine;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = preview;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final platform = p.platform == null ? null : Platform2.parse(p.platform);
+    final tall = platform == Platform2.instagram || platform == Platform2.tiktok || platform == Platform2.pinterest;
+    final heading = p.author != null ? '@${p.author}' : (p.title ?? p.site ?? '');
+    return Container(
+      width: 260,
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: mine ? scheme.primary.withValues(alpha: 0.5) : scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => openUrl(context, p.url),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (platform != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                child: Row(
+                  children: [
+                    PlatformBadge(platform, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        heading,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    Text(p.site ?? platform.label, style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+                  ],
+                ),
+              ),
+            if (p.image != null)
+              AspectRatio(
+                aspectRatio: tall ? 4 / 5 : (platform != null ? 16 / 9 : 1.91),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    PostImage(url: p.image, platform: platform),
+                    if (p.photos > 1) Positioned(right: 8, bottom: 8, child: PhotoCount(p.photos)),
+                  ],
+                ),
+              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (platform == null && p.site != null)
+                    Text(
+                      p.site!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  if (platform == null && p.title != null)
+                    Text(p.title!, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  if (p.description != null)
+                    Text(
+                      p.description!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant, fontSize: 13),
+                    ),
+                  if (platform != null && !mine)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                        icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                        label: const Text('Save'),
+                        onPressed: () => saveCopyFlow(
+                          context,
+                          store,
+                          url: p.url,
+                          platform: p.platform,
+                          author: p.author,
+                          authorName: p.author != null ? '@${p.author}' : p.title,
+                          caption: p.description,
+                          thumbnail: p.image,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class AttachmentCard extends StatelessWidget {
   const AttachmentCard({super.key, required this.store, required this.attachment, required this.mine});
   final Store store;
