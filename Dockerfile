@@ -2,7 +2,15 @@
 # serves it from the Node backend, so the web app is always the latest code.
 
 # 1. Web app
-FROM ghcr.io/cirruslabs/flutter:stable AS web
+# Flutter comes straight from its stable branch, the same one the APK workflow
+# uses; prebuilt Flutter images lag behind it and fail the app's SDK constraint.
+FROM debian:bookworm-slim AS web
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git curl unzip xz-utils ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch stable https://github.com/flutter/flutter.git /opt/flutter
+ENV PATH="/opt/flutter/bin:$PATH"
+RUN flutter config --no-analytics --enable-web && flutter precache --web
 # Railway passes service variables with these names into the build.
 ARG SUPABASE_URL=""
 ARG SUPABASE_ANON_KEY=""
