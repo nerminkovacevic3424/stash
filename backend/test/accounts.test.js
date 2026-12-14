@@ -83,8 +83,10 @@ test('password reset through the emailed page signs every device out', { skip },
   assert.equal((await call('/v1/auth/forgot', { body: { email: 'rose@example.com' } })).status, 200);
   assert.equal((await call('/v1/auth/forgot', { body: { email: 'ghost@example.com' } })).status, 200);
   await tick();
-  assert.equal(mails.length, 1);
-  const token = linkToken(mails[0]);
+  // The sign-up confirmation is sent in the background and may land here too.
+  const resets = mails.filter((m) => /Reset/.test(m.subject));
+  assert.equal(resets.length, 1);
+  const token = linkToken(resets[0]);
 
   const form = await fetch(`${base}/auth/reset?token=${token}`);
   assert.match(await form.text(), /name="token" value="/);
