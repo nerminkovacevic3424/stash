@@ -1,0 +1,43 @@
+# Codemagic build of an unsigned iOS .ipa, for sideloading with AltStore or
+# Sideloadly and a free Apple ID (they re-sign it). Start it by hand from the
+# Codemagic dashboard; the .ipa appears under the build's Artifacts.
+#
+# If your server sets APP_KEY, add an environment variable group named
+# "stash" in Codemagic with STASH_APP_KEY (marked secret) and uncomment the
+# `groups:` lines below.
+
+workflows:
+  ios-unsigned:
+    name: iOS unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    working_directory: app
+    environment:
+      flutter: stable
+      # The Firebase iOS SDK this app uses needs a recent Xcode (Swift tools 6.2+).
+      xcode: latest
+      cocoapods: default
+      vars:
+        STASH_BACKEND_URL: https://api.swoopsy.space
+      # groups:
+      #   - stash
+    scripts:
+      - name: Get packages
+        script: flutter pub get
+      - name: Point the share extension at the server
+        script: |
+          plutil -replace StashBackendURL -string "$STASH_BACKEND_URL" ios/StashShare/Info.plist
+          plutil -replace StashAppKey -string "${STASH_APP_KEY:-}" ios/StashShare/Info.plist
+      - name: Build unsigned iOS app
+        script: |
+          flutter build ios --release --no-codesign \
+            --dart-define=STASH_BACKEND_URL="$STASH_BACKEND_URL" \
+            --dart-define=STASH_APP_KEY="${STASH_APP_KEY:-}"
+      - name: Package as .ipa
+        script: |
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qry swoopsy-unsigned.ipa Payload
+          mkdir -p "$CM_EXPORT_DIR" && cp swoopsy-unsigned.ipa "$CM_EXPORT_DIR/"
+    artifacts:
+      - "**/swoopsy-unsigned.ipa"
