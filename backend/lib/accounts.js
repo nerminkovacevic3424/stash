@@ -25,10 +25,12 @@ function checkNewPassword(password) {
 
 const cleanName = (name) => String(name ?? '').trim().slice(0, 80);
 
-const publicUser = (u) => ({
+export const publicUser = (u) => ({
   id: u.id,
   email: u.email,
   name: u.name,
+  username: u.username ?? null,
+  inviteCode: u.invite_code ?? null,
   emailVerified: u.email_verified_at != null,
   createdAt: u.created_at,
 });

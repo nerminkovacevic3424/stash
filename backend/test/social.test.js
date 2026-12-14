@@ -1,0 +1,397 @@
+// Friends, shared folders, chat and live events. Runs against a real Postgres:
+// set TEST_DATABASE_URL to an empty database (its tables are dropped).
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { connect } from '../lib/db.js';
+process.env.AUTH_RATE_LIMIT = '1000';
+const { createServer } = await import('../server.js');
+
+const url = process.env.TEST_DATABASE_URL;
+const skip = url ? false : 'TEST_DATABASE_URL not set';
+
+let db, server, base;
+
+before(async () => {
+  if (skip) return;
+  db = connect(url);
+  await db.query(
+    'drop table if exists messages, conversation_members, conversations, folder_members, friendships, posts, folders, email_tokens, sessions, users cascade; drop sequence if exists sync_seq, messages_id_seq',
+  );
+  await db.migrate();
+  await db.migrate(); // running it twice must be safe
+  server = createServer({ db, mail: async () => {} });
+  await new Promise((r) => server.listen(0, r));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(async () => {
+  server?.hub.closeAll();
+  server?.closeAllConnections?.();
+  server?.close();
+  await db?.end();
+});
+
+async function call(path, { body, token, method = 'POST' } = {}) {
+  const res = await fetch(base + path, {
+    method,
+    headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) },
+    body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+  });
+  return { status: res.status, json: await res.json().catch(() => null) };
+}
+const ok = async (p, opts) => {
+  const r = await call(p, opts);
+  assert.equal(r.status, 200, `${p}: ${JSON.stringify(r.json)}`);
+  return r.json;
+};
+
+async function signUp(name, email) {
+  const r = await ok('/v1/auth/register', { body: { name, email, password: 'secret123' } });
+  return { token: r.token, id: r.user.id, inviteCode: r.user.inviteCode };
+}
+
+/** Collects server-sent events for a user. */
+function listen(token) {
+  const events = [];
+  const ctrl = new AbortController();
+  const ready = (async () => {
+    const res = await fetch(`${base}/v1/events`, { headers: { authorization: `Bearer ${token}` }, signal: ctrl.signal });
+    assert.equal(res.status, 200);
+    return res.body.getReader();
+  })();
+  const pump = ready.then(async (reader) => {
+    const dec = new TextDecoder();
+    let buf = '';
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const chunk = buf.slice(0, i);
+          buf = buf.slice(i + 2);
+          const type = /^event: (.*)$/m.exec(chunk)?.[1];
+          const data = /^data: (.*)$/m.exec(chunk)?.[1];
+          if (type) events.push({ type, data: JSON.parse(data ?? '{}') });
+        }
+      }
+    } catch {}
+  });
+  return {
+    events,
+    async waitFor(type, pred = () => true) {
+      for (let i = 0; i < 100; i++) {
+        const e = events.find((x) => x.type === type && pred(x.data));
+        if (e) return e;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error(`no ${type} event; got ${JSON.stringify(events)}`);
+    },
+    close() {
+      ctrl.abort();
+      return pump;
+    },
+  };
+}
+
+let ana, ben, cid;
+
+test('usernames, search and invite links', { skip }, async () => {
+  ana = await signUp('Ana Lee', 'ana@example.com');
+  ben = await signUp('Ben', 'ben@example.com');
+  cid = await signUp('Cid', 'cid@example.com');
+
+  assert.equal((await call('/v1/social/username', { token: ana.token, body: { username: 'a' } })).status, 422);
+  assert.equal((await call('/v1/social/username', { token: ana.token, body: { username: 'admin' } })).status, 409);
+  const set = await ok('/v1/social/username', { token: ana.token, body: { username: '@Ana.Lee' } });
+  assert.equal(set.user.username, 'ana.lee');
+  assert.equal((await call('/v1/social/username', { token: ben.token, body: { username: 'ana.lee' } })).status, 409);
+  await ok('/v1/social/username', { token: ben.token, body: { username: 'benny' } });
+
+  // By username prefix and by name; never yourself.
+  let r = await ok('/v1/friends/search', { token: ben.token, body: { query: '@ana' } });
+  assert.deepEqual(r.people.map((p) => p.username), ['ana.lee']);
+  assert.equal(r.people[0].state, 'none');
+  assert.equal(r.people[0].email, undefined);
+  r = await ok('/v1/friends/search', { token: ben.token, body: { query: 'lee' } });
+  assert.equal(r.people.length, 1);
+  r = await ok('/v1/friends/search', { token: ben.token, body: { query: 'ben' } });
+  assert.equal(r.people.length, 0);
+  // By exact email only.
+  r = await ok('/v1/friends/search', { token: ben.token, body: { query: 'CID@example.com' } });
+  assert.equal(r.people[0].id, cid.id);
+  r = await ok('/v1/friends/search', { token: ben.token, body: { query: 'cid@example.co' } });
+  assert.equal(r.people.length, 0);
+  // LIKE wildcards are plain characters.
+  r = await ok('/v1/friends/search', { token: ben.token, body: { query: '%%' } });
+  assert.equal(r.people.length, 0);
+
+  // Invite links work without signing in and can be replaced.
+  const inv = await ok('/v1/social/invite', { body: { code: ana.inviteCode } });
+  assert.equal(inv.person.username, 'ana.lee');
+  assert.equal(inv.person.email, undefined);
+  const reset = await ok('/v1/social/invite/reset', { token: ana.token });
+  assert.notEqual(reset.user.inviteCode, ana.inviteCode);
+  assert.equal((await call('/v1/social/invite', { body: { code: ana.inviteCode } })).status, 404);
+  ana.inviteCode = reset.user.inviteCode;
+});
+
+test('friend requests: send, accept, decline, unfriend', { skip }, async () => {
+  const live = listen(ben.token);
+  await live.waitFor('hello');
+
+  // Ana asks Ben by invite link.
+  let r = await ok('/v1/friends/request', { token: cid.token, body: { code: ana.inviteCode } });
+  assert.equal(r.state, 'outgoing');
+  r = await ok('/v1/friends/request', { token: ana.token, body: { username: 'benny' } });
+  assert.equal(r.state, 'outgoing');
+  await live.waitFor('friends');
+  assert.equal((await ok('/v1/social/summary', { token: ben.token, method: 'GET' })).requests, 1);
+
+  let lists = await ok('/v1/friends', { token: ben.token, method: 'GET' });
+  assert.deepEqual(lists.incoming.map((p) => p.id), [ana.id]);
+  assert.equal((await call('/v1/friends/request', { token: ana.token, body: { userId: ana.id } })).status, 422);
+
+  // Ben accepts by asking back.
+  r = await ok('/v1/friends/request', { token: ben.token, body: { userId: ana.id } });
+  assert.equal(r.state, 'friends');
+  lists = await ok('/v1/friends', { token: ana.token, method: 'GET' });
+  assert.deepEqual(lists.friends.map((p) => p.id), [ben.id]);
+  assert.deepEqual(lists.incoming.map((p) => p.id), [cid.id]);
+
+  // Ana declines Cid, then they become friends after all.
+  await ok('/v1/friends/respond', { token: ana.token, body: { userId: cid.id, accept: false } });
+  assert.equal((await ok('/v1/friends', { token: cid.token, method: 'GET' })).outgoing.length, 0);
+  await ok('/v1/friends/request', { token: cid.token, body: { userId: ana.id } });
+  await ok('/v1/friends/respond', { token: ana.token, body: { userId: cid.id, accept: true } });
+  assert.equal((await ok('/v1/friends', { token: cid.token, method: 'GET' })).friends[0].id, ana.id);
+  await live.close();
+});
+
+test('shared folders: view, collaborate, sync to the owner', { skip }, async () => {
+  const now = Date.now();
+  await ok('/v1/sync/push', {
+    token: ana.token,
+    body: { table: 'folders', rows: [{ id: 'f1', name: 'Recipes', emoji: '🍝', color: 2, sort_order: 0, created_at: now, updated_at: now }] },
+  });
+  await ok('/v1/sync/push', {
+    token: ana.token,
+    body: {
+      table: 'posts',
+      rows: [{ id: 'p1', url: 'https://youtube.com/watch?v=a', source_url: 'https://youtu.be/a', platform: 'youtube', folder_id: 'f1', note: 'my secret note', thumbnail_url: 'https://img/a.jpg', created_at: now, updated_at: now }],
+    },
+  });
+
+  // Only friends, only your own folders.
+  assert.equal((await call('/v1/share/set', { token: ben.token, body: { folderId: 'f1', userId: ana.id, role: 'viewer' } })).status, 404);
+  const stranger = await signUp('Dee', 'dee@example.com');
+  assert.equal((await call('/v1/share/set', { token: ana.token, body: { folderId: 'f1', userId: stranger.id, role: 'viewer' } })).status, 403);
+  assert.equal((await call('/v1/share/posts', { token: ben.token, body: { ownerId: ana.id, folderId: 'f1' } })).status, 404);
+
+  const live = listen(ben.token);
+  await live.waitFor('hello');
+  const set = await ok('/v1/share/set', { token: ana.token, body: { folderId: 'f1', userId: ben.id, role: 'viewer' } });
+  assert.deepEqual(set.members.map((m) => [m.id, m.role]), [[ben.id, 'viewer']]);
+  await live.waitFor('shared');
+
+  const list = await ok('/v1/share/folders', { token: ben.token, method: 'GET' });
+  assert.equal(list.shared.length, 1);
+  assert.equal(list.shared[0].name, 'Recipes');
+  assert.equal(list.shared[0].count, 1);
+  assert.deepEqual(list.shared[0].covers, ['https://img/a.jpg']);
+  assert.deepEqual((await ok('/v1/share/folders', { token: ana.token, method: 'GET' })).mine, { f1: 1 });
+
+  let view = await ok('/v1/share/posts', { token: ben.token, body: { ownerId: ana.id, folderId: 'f1' } });
+  assert.equal(view.folder.role, 'viewer');
+  assert.equal(view.posts.length, 1);
+  assert.equal(view.posts[0].note, undefined, 'private notes stay private');
+
+  // A viewer cannot change it.
+  assert.equal((await call('/v1/share/add', { token: ben.token, body: { ownerId: ana.id, folderId: 'f1', post: { url: 'https://x.com/b' } } })).status, 403);
+
+  // The owner adding a post on their phone tells members.
+  live.events.length = 0;
+  await ok('/v1/sync/push', {
+    token: ana.token,
+    body: { table: 'posts', rows: [{ id: 'p2', url: 'https://tiktok.com/@x/video/2', source_url: 'https://tiktok.com/@x/video/2', platform: 'tiktok', folder_id: 'f1', created_at: now + 1, updated_at: now + 1 }] },
+  });
+  await live.waitFor('shared', (d) => d.folderId === 'f1');
+
+  // As an editor Ben adds and removes; Ana's devices get it through sync.
+  await ok('/v1/share/set', { token: ana.token, body: { folderId: 'f1', userId: ben.id, role: 'editor' } });
+  const anaLive = listen(ana.token);
+  await anaLive.waitFor('hello');
+  const before = await ok('/v1/sync/pull', { token: ana.token, body: { table: 'posts', after: 0 } });
+  const added = await ok('/v1/share/add', {
+    token: ben.token,
+    body: { ownerId: ana.id, folderId: 'f1', post: { url: 'https://instagram.com/p/xyz', platform: 'instagram', caption: 'Pasta' } },
+  });
+  assert.equal(added.existing, false);
+  await anaLive.waitFor('sync');
+  const pulled = await ok('/v1/sync/pull', { token: ana.token, body: { table: 'posts', after: before.next } });
+  assert.deepEqual(pulled.rows.map((r) => [r.id, r.folder_id, r.caption]), [[added.id, 'f1', 'Pasta']]);
+  // Adding the same link again is not a second copy.
+  assert.equal((await ok('/v1/share/add', { token: ben.token, body: { ownerId: ana.id, folderId: 'f1', post: { url: 'https://instagram.com/p/xyz' } } })).existing, true);
+
+  view = await ok('/v1/share/posts', { token: ben.token, body: { ownerId: ana.id, folderId: 'f1' } });
+  assert.equal(view.posts.length, 3);
+  assert.equal(view.posts.find((p) => p.id === added.id).addedBy.id, ben.id);
+
+  const removed = await ok('/v1/share/remove', { token: ben.token, body: { ownerId: ana.id, folderId: 'f1', postId: 'p1' } });
+  assert.equal(removed.removed, true);
+  const again = await ok('/v1/sync/pull', { token: ana.token, body: { table: 'posts', after: pulled.next } });
+  assert.deepEqual(again.rows.map((r) => [r.id, r.deleted]), [['p1', true]]);
+  // The removed post's newer updated_at wins over the device's copy.
+  assert.ok(again.rows[0].updated_at > now);
+
+  // Deleting the folder on the owner's device hides it from members.
+  await ok('/v1/sync/push', {
+    token: ana.token,
+    body: { table: 'folders', rows: [{ id: 'f2', name: 'Trips', sort_order: 1, created_at: now, updated_at: now }] },
+  });
+  await ok('/v1/share/set', { token: ana.token, body: { folderId: 'f2', userId: ben.id, role: 'viewer' } });
+  assert.equal((await ok('/v1/share/folders', { token: ben.token, method: 'GET' })).shared.length, 2);
+  await ok('/v1/sync/push', {
+    token: ana.token,
+    body: { table: 'folders', rows: [{ id: 'f2', name: 'Trips', sort_order: 1, created_at: now, updated_at: now + 5, deleted: true }] },
+  });
+  assert.equal((await ok('/v1/share/folders', { token: ben.token, method: 'GET' })).shared.length, 1);
+
+  // Leaving, then unfriending, ends sharing.
+  await ok('/v1/share/leave', { token: ben.token, body: { ownerId: ana.id, folderId: 'f1' } });
+  assert.equal((await ok('/v1/share/folders', { token: ben.token, method: 'GET' })).shared.length, 0);
+  await ok('/v1/share/set', { token: ana.token, body: { folderId: 'f1', userId: ben.id, role: 'viewer' } });
+  await ok('/v1/share/set', { token: ana.token, body: { folderId: 'f1', userId: cid.id, role: 'viewer' } });
+  assert.equal((await ok('/v1/share/members', { token: ana.token, body: { folderId: 'f1' } })).members.length, 2);
+  await ok('/v1/share/set', { token: ana.token, body: { folderId: 'f1', userId: cid.id, role: null } });
+  assert.equal((await ok('/v1/share/members', { token: ana.token, body: { folderId: 'f1' } })).members.length, 1);
+
+  await live.close();
+  await anaLive.close();
+});
+
+test('one-to-one chat', { skip }, async () => {
+  // Only between friends.
+  const dee = await ok('/v1/friends/search', { token: ana.token, body: { query: 'dee@example.com' } });
+  assert.equal((await call('/v1/chat/direct', { token: ana.token, body: { userId: dee.people[0].id } })).status, 403);
+
+  const { conversation } = await ok('/v1/chat/direct', { token: ana.token, body: { userId: ben.id } });
+  const again = await ok('/v1/chat/direct', { token: ben.token, body: { userId: ana.id } });
+  assert.equal(again.conversation.id, conversation.id, 'one chat per pair');
+  assert.equal(conversation.canSend, true);
+
+  const live = listen(ben.token);
+  await live.waitFor('hello');
+  const sent = await ok('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: '  hi Ben  ', clientId: 'c1' } });
+  assert.equal(sent.message.text, 'hi Ben');
+  assert.equal(sent.message.sender.id, ana.id);
+  const ev = await live.waitFor('message');
+  assert.equal(ev.data.message.id, sent.message.id);
+
+  // A retry with the same clientId is the same message.
+  const retry = await ok('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: 'hi Ben', clientId: 'c1' } });
+  assert.equal(retry.message.id, sent.message.id);
+
+  await ok('/v1/chat/send', {
+    token: ana.token,
+    body: { conversationId: conversation.id, attachment: { type: 'post', url: 'https://youtube.com/watch?v=a', title: 'Pasta', platform: 'youtube' } },
+  });
+  let list = await ok('/v1/chat/conversations', { token: ben.token, method: 'GET' });
+  assert.equal(list.conversations[0].unread, 2);
+  assert.equal((await ok('/v1/social/summary', { token: ben.token, method: 'GET' })).unread, 2);
+
+  // A folder card only for folders you can see.
+  assert.equal(
+    (await call('/v1/chat/send', { token: ben.token, body: { conversationId: conversation.id, attachment: { type: 'folder', ownerId: cid.id, folderId: 'nope' } } })).status,
+    404,
+  );
+  await ok('/v1/chat/send', { token: ben.token, body: { conversationId: conversation.id, attachment: { type: 'folder', ownerId: ana.id, folderId: 'f1', name: 'Recipes' } } });
+  assert.equal((await call('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: '   ' } })).status, 422);
+
+  // Replying counts as having read what came before.
+  list = await ok('/v1/chat/conversations', { token: ben.token, method: 'GET' });
+  assert.equal(list.conversations[0].unread, 0);
+  assert.equal(list.conversations[0].lastMessage.kind, 'folder');
+  assert.equal((await ok('/v1/chat/conversations', { token: ana.token, method: 'GET' })).conversations[0].unread, 1);
+
+  const page = await ok('/v1/chat/messages', { token: ben.token, body: { conversationId: conversation.id } });
+  assert.deepEqual(page.messages.map((m) => m.kind), ['text', 'post', 'folder']);
+  const older = await ok('/v1/chat/messages', { token: ben.token, body: { conversationId: conversation.id, before: page.messages[1].id } });
+  assert.equal(older.messages.length, 1);
+  const newer = await ok('/v1/chat/messages', { token: ben.token, body: { conversationId: conversation.id, after: page.messages[0].id } });
+  assert.equal(newer.messages.length, 2);
+
+  await ok('/v1/chat/read', { token: ana.token, body: { conversationId: conversation.id, messageId: page.messages[2].id } });
+  list = await ok('/v1/chat/conversations', { token: ana.token, method: 'GET' });
+  assert.equal(list.conversations[0].unread, 0);
+
+  // Strangers cannot read it; only the sender can delete a message.
+  assert.equal((await call('/v1/chat/messages', { token: cid.token, body: { conversationId: conversation.id } })).status, 404);
+  assert.equal((await call('/v1/chat/delete', { token: ben.token, body: { messageId: sent.message.id } })).status, 404);
+  await ok('/v1/chat/delete', { token: ana.token, body: { messageId: sent.message.id } });
+  const after = await ok('/v1/chat/messages', { token: ben.token, body: { conversationId: conversation.id } });
+  assert.equal(after.messages[0].deleted, true);
+  assert.equal(after.messages[0].text, '');
+
+  // After unfriending the chat stays readable but closed.
+  await ok('/v1/friends/remove', { token: ben.token, body: { userId: ana.id } });
+  assert.equal((await call('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: 'still there?' } })).status, 403);
+  list = await ok('/v1/chat/conversations', { token: ana.token, method: 'GET' });
+  assert.equal(list.conversations.find((c) => c.id === conversation.id).canSend, false);
+  assert.equal((await ok('/v1/share/folders', { token: ben.token, method: 'GET' })).shared.length, 0, 'unfriending stops sharing');
+  await live.close();
+
+  // Friends again for the group test.
+  await ok('/v1/friends/request', { token: ben.token, body: { userId: ana.id } });
+  await ok('/v1/friends/respond', { token: ana.token, body: { userId: ben.id, accept: true } });
+});
+
+test('group chat: admins, members, leaving', { skip }, async () => {
+  assert.equal((await call('/v1/chat/group', { token: ana.token, body: { title: 'x', memberIds: [] } })).status, 422);
+  const { conversation: g } = await ok('/v1/chat/group', { token: ana.token, body: { title: 'Dinner club', memberIds: [ben.id] } });
+  assert.equal(g.kind, 'group');
+  assert.equal(g.role, 'admin');
+  assert.equal(g.members.length, 2);
+  assert.match(g.lastMessage.text, /created the group "Dinner club"/);
+
+  // Ben is not an admin; Ana adds Cid (her friend).
+  assert.equal((await call('/v1/chat/add', { token: ben.token, body: { conversationId: g.id, userIds: [cid.id] } })).status, 403);
+  let r = await ok('/v1/chat/add', { token: ana.token, body: { conversationId: g.id, userIds: [cid.id] } });
+  assert.equal(r.conversation.members.length, 3);
+  await ok('/v1/chat/send', { token: cid.token, body: { conversationId: g.id, text: 'hello all' } });
+  r = await ok('/v1/chat/rename', { token: ana.token, body: { conversationId: g.id, title: 'Pasta club' } });
+  assert.equal(r.conversation.title, 'Pasta club');
+
+  const live = listen(cid.token);
+  await live.waitFor('hello');
+  await ok('/v1/chat/remove', { token: ana.token, body: { conversationId: g.id, userId: cid.id } });
+  await live.waitFor('conversation');
+  assert.equal((await call('/v1/chat/messages', { token: cid.token, body: { conversationId: g.id } })).status, 404);
+  await live.close();
+
+  // When the only admin leaves, someone else becomes admin.
+  await ok('/v1/chat/leave', { token: ana.token, body: { conversationId: g.id } });
+  const ben1 = await ok('/v1/chat/conversations', { token: ben.token, method: 'GET' });
+  const mine = ben1.conversations.find((c) => c.id === g.id);
+  assert.equal(mine.role, 'admin');
+  assert.equal(mine.members.length, 1);
+  assert.equal((await call('/v1/chat/leave', { token: ben.token, body: { conversationId: mine.id } })).status, 200);
+  assert.equal((await db.query('select count(*)::int n from conversations where id = $1', [g.id])).rows[0].n, 0, 'empty groups are removed');
+  // One-to-one chats cannot be left.
+  const direct = ben1.conversations.find((c) => c.kind === 'direct');
+  assert.equal((await call('/v1/chat/leave', { token: ben.token, body: { conversationId: direct.id } })).status, 422);
+});
+
+test('events need a valid sign-in; deleting an account cleans up', { skip }, async () => {
+  assert.equal((await fetch(`${base}/v1/events`)).status, 401);
+  assert.equal((await fetch(`${base}/v1/events`, { headers: { authorization: 'Bearer nope' } })).status, 401);
+  await ok('/v1/auth/delete', { token: ben.token, body: { password: 'secret123' } });
+  const lists = await ok('/v1/friends', { token: ana.token, method: 'GET' });
+  assert.equal(lists.friends.some((p) => p.id === ben.id), false);
+  const convs = await ok('/v1/chat/conversations', { token: ana.token, method: 'GET' });
+  const direct = convs.conversations.find((c) => c.kind === 'direct');
+  assert.equal(direct.canSend, false);
+  const msgs = await ok('/v1/chat/messages', { token: ana.token, body: { conversationId: direct.id } });
+  assert.ok(msgs.messages.some((m) => m.sender === null), 'their messages stay, without a name');
+});

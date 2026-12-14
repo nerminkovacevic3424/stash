@@ -1,0 +1,340 @@
+import { fail } from './accounts.js';
+import { person, userId } from './social.js';
+
+export const MAX_GROUP = 50;
+const MAX_TEXT = 4000;
+const PAGE = 50;
+
+const convId = (v) => {
+  const id = String(v ?? '');
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw fail(404, 'Chat not found', 'not_found');
+  return id.toLowerCase();
+};
+const cleanTitle = (t) => String(t ?? '').trim().replace(/\s+/g, ' ').slice(0, 80);
+const str = (v, max) => (v == null || v === '' ? null : String(v).slice(0, max));
+const displayName = (u) => u.name || (u.username ? `@${u.username}` : 'Someone');
+
+/** A shared post or folder, cut down to what a chat card shows. */
+function cleanAttachment(a) {
+  if (a == null) return null;
+  if (a.type === 'post') {
+    const url = str(a.url, 4000);
+    if (!url) throw fail(422, 'missing link', 'bad_attachment');
+    return {
+      type: 'post', url, title: str(a.title, 300), thumbnail: str(a.thumbnail, 4000),
+      platform: str(a.platform, 32), author: str(a.author, 200), description: str(a.description, 1000),
+    };
+  }
+  if (a.type === 'folder') {
+    return {
+      type: 'folder', ownerId: userId(a.ownerId), folderId: str(a.folderId, 64), name: str(a.name, 200) ?? 'Folder',
+      emoji: str(a.emoji, 32), color: Number.isFinite(Number(a.color)) ? Math.trunc(Number(a.color)) : 0,
+    };
+  }
+  throw fail(422, 'Unknown attachment', 'bad_attachment');
+}
+
+const message = (r) => ({
+  id: r.id,
+  conversationId: r.conversation_id,
+  sender: person(r, 'sender_'),
+  kind: r.kind,
+  text: r.deleted_at ? '' : r.body,
+  attachment: r.deleted_at ? null : r.attachment,
+  clientId: r.client_id,
+  createdAt: r.created_at,
+  deleted: r.deleted_at != null,
+});
+
+const MESSAGE_COLS = `m.id, m.conversation_id, m.kind, m.body, m.attachment, m.client_id, m.created_at, m.deleted_at,
+  s.id as sender_id, s.name as sender_name, s.username as sender_username`;
+
+/** One-to-one and group chats between friends. */
+export class Chat {
+  constructor(db, hub, social, sharing) {
+    this.db = db;
+    this.hub = hub;
+    this.social = social;
+    this.sharing = sharing;
+  }
+
+  async #membership(userId, id, client = this.db) {
+    const { rows } = await client.query(
+      `select c.*, cm.role, cm.last_read_id from conversations c
+       join conversation_members cm on cm.conversation_id = c.id and cm.user_id = $2
+       where c.id = $1`,
+      [id, userId],
+    );
+    if (!rows.length) throw fail(404, 'Chat not found', 'not_found');
+    return rows[0];
+  }
+
+  async #memberIds(id, client = this.db) {
+    const { rows } = await client.query(`select user_id from conversation_members where conversation_id = $1`, [id]);
+    return rows.map((r) => r.user_id);
+  }
+
+  async #post(client, id, sender, { kind = 'text', text = '', attachment = null, clientId = null }) {
+    const { rows } = await client.query(
+      `insert into messages (conversation_id, sender_id, kind, body, attachment, client_id)
+       values ($1, $2, $3, $4, $5, $6)
+       on conflict (sender_id, client_id) do nothing returning id`,
+      [id, sender, kind, text, attachment && JSON.stringify(attachment), clientId],
+    );
+    let msgId = rows[0]?.id;
+    let fresh = true;
+    if (msgId == null) {
+      // The same message sent twice (a retry after a lost answer): return the first.
+      fresh = false;
+      ({ rows: [{ id: msgId }] } = await client.query(`select id from messages where sender_id = $1 and client_id = $2`, [sender, clientId]));
+    } else {
+      await client.query(`update conversations set last_message_at = now() where id = $1`, [id]);
+      if (sender) {
+        await client.query(`update conversation_members set last_read_id = greatest(last_read_id, $3) where conversation_id = $1 and user_id = $2`, [id, sender, msgId]);
+      }
+    }
+    const { rows: out } = await client.query(`select ${MESSAGE_COLS} from messages m left join users s on s.id = m.sender_id where m.id = $1`, [msgId]);
+    return { message: message(out[0]), fresh };
+  }
+
+  async #announce(id, msg) {
+    this.hub.send(await this.#memberIds(id), 'message', { conversationId: id, message: msg });
+  }
+
+  async #system(client, id, actor, text) {
+    return (await this.#post(client, id, actor.id, { kind: 'system', text })).message;
+  }
+
+  async #summary(userId, id) {
+    const list = await this.#list(userId, id);
+    if (!list.length) throw fail(404, 'Chat not found', 'not_found');
+    return list[0];
+  }
+
+  async #list(userId, only = null) {
+    const { rows } = await this.db.query(
+      `select c.id, c.kind, c.title, c.created_by, c.last_message_at, cm.role, cm.last_read_id,
+              (select count(*)::int from messages m where m.conversation_id = c.id and m.id > cm.last_read_id
+                 and m.sender_id is distinct from $1 and m.deleted_at is null) as unread,
+              (select json_agg(json_build_object('id', u.id, 'name', u.name, 'username', u.username, 'role', o.role) order by o.joined_at)
+                 from conversation_members o join users u on u.id = o.user_id where o.conversation_id = c.id) as members,
+              (select row_to_json(x) from (select ${MESSAGE_COLS} from messages m left join users s on s.id = m.sender_id
+                 where m.conversation_id = c.id order by m.id desc limit 1) x) as last
+       from conversation_members cm join conversations c on c.id = cm.conversation_id
+       where cm.user_id = $1 ${only ? 'and c.id = $2' : ''}
+       order by c.last_message_at desc`,
+      only ? [userId, only] : [userId],
+    );
+    const friends = new Set(
+      (await this.db.query(`select other_id from friendships where user_id = $1 and state = 'friends'`, [userId])).rows.map((r) => r.other_id),
+    );
+    return rows.map((r) => {
+      const members = r.members ?? [];
+      const others = members.filter((m) => m.id !== userId);
+      return {
+        id: r.id,
+        kind: r.kind,
+        title: r.title,
+        role: r.role,
+        unread: r.unread,
+        lastReadId: r.last_read_id,
+        updatedAt: r.last_message_at,
+        members,
+        lastMessage: r.last ? message(r.last) : null,
+        // In a one-to-one chat you can only write while you are still friends.
+        canSend: r.kind === 'group' || (others.length === 1 && friends.has(others[0].id)),
+      };
+    });
+  }
+
+  async conversations(user) {
+    return { conversations: await this.#list(user.id) };
+  }
+
+  /** Opens (or creates) the one-to-one chat with a friend. */
+  async direct(user, { userId: id }) {
+    const other = userId(id);
+    if (!(await this.social.areFriends(user.id, other))) throw fail(403, 'You can only message friends', 'not_friends');
+    const key = [user.id, other].sort().join(':');
+    const convIdNew = await this.db.tx(async (c) => {
+      const { rows } = await c.query(
+        `insert into conversations (kind, direct_key, created_by) values ('direct', $1, $2)
+         on conflict (direct_key) do update set direct_key = excluded.direct_key returning id`,
+        [key, user.id],
+      );
+      await c.query(
+        `insert into conversation_members (conversation_id, user_id) values ($1, $2), ($1, $3) on conflict do nothing`,
+        [rows[0].id, user.id, other],
+      );
+      return rows[0].id;
+    });
+    return { conversation: await this.#summary(user.id, convIdNew) };
+  }
+
+  /** Starts a group chat with some of your friends. */
+  async group(user, { title, memberIds }) {
+    const ids = [...new Set((Array.isArray(memberIds) ? memberIds : []).map(userId))].filter((i) => i !== user.id);
+    if (!ids.length) throw fail(422, 'Pick at least one friend', 'no_members');
+    if (ids.length + 1 > MAX_GROUP) throw fail(422, `A group can have at most ${MAX_GROUP} people`, 'too_many');
+    for (const i of ids) if (!(await this.social.areFriends(user.id, i))) throw fail(403, 'You can only add friends', 'not_friends');
+    const name = cleanTitle(title);
+    const id = await this.db.tx(async (c) => {
+      const { rows } = await c.query(`insert into conversations (kind, title, created_by) values ('group', $1, $2) returning id`, [name, user.id]);
+      const cid = rows[0].id;
+      await c.query(
+        `insert into conversation_members (conversation_id, user_id, role)
+         select $1, u, case when u = $2 then 'admin' else 'member' end from unnest($3::uuid[]) as u`,
+        [cid, user.id, [user.id, ...ids]],
+      );
+      await this.#system(c, cid, user, `${displayName(user)} created the group${name ? ` "${name}"` : ''}`);
+      return cid;
+    });
+    this.hub.send([user.id, ...ids], 'conversation', { conversationId: id });
+    return { conversation: await this.#summary(user.id, id) };
+  }
+
+  /** Messages, oldest first. `after` for newer ones, `before` to page back; neither for the latest page. */
+  async messages(user, { conversationId, before, after, limit }) {
+    const id = convId(conversationId);
+    await this.#membership(user.id, id);
+    const n = Math.min(Math.max(1, Number(limit) || PAGE), 200);
+    let rows;
+    if (after != null) {
+      ({ rows } = await this.db.query(
+        `select ${MESSAGE_COLS} from messages m left join users s on s.id = m.sender_id
+         where m.conversation_id = $1 and m.id > $2 order by m.id limit $3`,
+        [id, Number(after) || 0, n],
+      ));
+    } else {
+      ({ rows } = await this.db.query(
+        `select * from (select ${MESSAGE_COLS} from messages m left join users s on s.id = m.sender_id
+         where m.conversation_id = $1 ${before != null ? 'and m.id < $3' : ''} order by m.id desc limit $2) x order by id`,
+        before != null ? [id, n, Number(before) || 0] : [id, n],
+      ));
+    }
+    return { messages: rows.map(message), more: rows.length === n };
+  }
+
+  async send(user, { conversationId, text, attachment, clientId }) {
+    const id = convId(conversationId);
+    const conv = await this.#membership(user.id, id);
+    const body = String(text ?? '').trim().slice(0, MAX_TEXT);
+    const att = cleanAttachment(attachment);
+    if (!body && !att) throw fail(422, 'Write something first', 'empty');
+    if (conv.kind === 'direct') {
+      const others = (await this.#memberIds(id)).filter((m) => m !== user.id);
+      if (others.length !== 1 || !(await this.social.areFriends(user.id, others[0]))) {
+        throw fail(403, 'You can only message friends', 'not_friends');
+      }
+    }
+    if (att?.type === 'folder') await this.sharing.role(user, att.ownerId, att.folderId); // must be able to see it
+    const cid = str(clientId, 64);
+    const { message: msg, fresh } = await this.db.tx((c) =>
+      this.#post(c, id, user.id, { kind: att ? att.type : 'text', text: body, attachment: att, clientId: cid }),
+    );
+    if (fresh) await this.#announce(id, msg);
+    return { message: msg };
+  }
+
+  async read(user, { conversationId, messageId }) {
+    const id = convId(conversationId);
+    await this.#membership(user.id, id);
+    await this.db.query(
+      `update conversation_members set last_read_id = greatest(last_read_id, $3) where conversation_id = $1 and user_id = $2`,
+      [id, user.id, Number(messageId) || 0],
+    );
+    this.hub.send([user.id], 'read', { conversationId: id });
+    return { ok: true };
+  }
+
+  /** Deletes one of your own messages for everyone. */
+  async deleteMessage(user, { messageId }) {
+    const { rows } = await this.db.query(
+      `update messages set deleted_at = now(), body = '', attachment = null
+       where id = $1 and sender_id = $2 and kind != 'system' and deleted_at is null returning conversation_id`,
+      [Number(messageId) || 0, user.id],
+    );
+    if (!rows.length) throw fail(404, 'Message not found', 'not_found');
+    const { rows: out } = await this.db.query(`select ${MESSAGE_COLS} from messages m left join users s on s.id = m.sender_id where m.id = $1`, [Number(messageId)]);
+    await this.#announce(rows[0].conversation_id, message(out[0]));
+    return { ok: true };
+  }
+
+  async #admin(user, conversationId) {
+    const id = convId(conversationId);
+    const conv = await this.#membership(user.id, id);
+    if (conv.kind !== 'group') throw fail(422, 'Only group chats have members to manage', 'not_group');
+    if (conv.role !== 'admin') throw fail(403, 'Only group admins can do that', 'not_admin');
+    return id;
+  }
+
+  async #changed(id, actor, text, extra = []) {
+    const msg = await this.db.tx((c) => this.#system(c, id, actor, text));
+    await this.#announce(id, msg);
+    const members = await this.#memberIds(id);
+    this.hub.send([...members, ...extra], 'conversation', { conversationId: id });
+  }
+
+  async rename(user, { conversationId, title }) {
+    const id = await this.#admin(user, conversationId);
+    const name = cleanTitle(title);
+    await this.db.query(`update conversations set title = $2 where id = $1`, [id, name]);
+    await this.#changed(id, user, name ? `${displayName(user)} renamed the group to "${name}"` : `${displayName(user)} removed the group name`);
+    return { conversation: await this.#summary(user.id, id) };
+  }
+
+  async addMembers(user, { conversationId, userIds }) {
+    const id = await this.#admin(user, conversationId);
+    const current = new Set(await this.#memberIds(id));
+    const ids = [...new Set((Array.isArray(userIds) ? userIds : []).map(userId))].filter((i) => !current.has(i));
+    if (!ids.length) return { conversation: await this.#summary(user.id, id) };
+    if (current.size + ids.length > MAX_GROUP) throw fail(422, `A group can have at most ${MAX_GROUP} people`, 'too_many');
+    for (const i of ids) if (!(await this.social.areFriends(user.id, i))) throw fail(403, 'You can only add friends', 'not_friends');
+    await this.db.query(
+      `insert into conversation_members (conversation_id, user_id) select $1, u from unnest($2::uuid[]) as u on conflict do nothing`,
+      [id, ids],
+    );
+    const { rows } = await this.db.query(`select name, username from users where id = any($1)`, [ids]);
+    await this.#changed(id, user, `${displayName(user)} added ${rows.map(displayName).join(', ')}`);
+    return { conversation: await this.#summary(user.id, id) };
+  }
+
+  async removeMember(user, { conversationId, userId: who }) {
+    const id = await this.#admin(user, conversationId);
+    const other = userId(who);
+    if (other === user.id) throw fail(422, 'Use Leave instead', 'self');
+    const { rows } = await this.db.query(
+      `delete from conversation_members cm using users u
+       where cm.conversation_id = $1 and cm.user_id = $2 and u.id = cm.user_id returning u.name, u.username`,
+      [id, other],
+    );
+    if (!rows.length) throw fail(404, 'They are not in this group', 'not_found');
+    await this.#changed(id, user, `${displayName(user)} removed ${displayName(rows[0])}`, [other]);
+    return { conversation: await this.#summary(user.id, id) };
+  }
+
+  async leave(user, { conversationId }) {
+    const id = convId(conversationId);
+    const conv = await this.#membership(user.id, id);
+    if (conv.kind !== 'group') throw fail(422, 'You can only leave group chats', 'not_group');
+    const left = await this.db.tx(async (c) => {
+      await c.query(`delete from conversation_members where conversation_id = $1 and user_id = $2`, [id, user.id]);
+      const { rows } = await c.query(
+        `select user_id, role from conversation_members where conversation_id = $1 order by joined_at, user_id`,
+        [id],
+      );
+      if (!rows.length) {
+        await c.query(`delete from conversations where id = $1`, [id]);
+        return false;
+      }
+      // Someone has to be able to manage the group.
+      if (!rows.some((r) => r.role === 'admin')) {
+        await c.query(`update conversation_members set role = 'admin' where conversation_id = $1 and user_id = $2`, [id, rows[0].user_id]);
+      }
+      return true;
+    });
+    if (left) await this.#changed(id, user, `${displayName(user)} left`, [user.id]);
+    else this.hub.send([user.id], 'conversation', { conversationId: id });
+    return { ok: true };
+  }
+}

@@ -11,6 +11,10 @@ import { extractDetails, searchPosts, tidyLibrary } from './lib/assist.js';
 import { connect } from './lib/db.js';
 import { Accounts } from './lib/accounts.js';
 import { Sync } from './lib/sync.js';
+import { Hub } from './lib/hub.js';
+import { Social } from './lib/social.js';
+import { Sharing } from './lib/sharing.js';
+import { Chat } from './lib/chat.js';
 import { message, resetForm } from './lib/pages.js';
 
 const PORT = Number(process.env.PORT || 8787);
@@ -39,6 +43,10 @@ const authLimited = limiter(Number(process.env.AUTH_RATE_LIMIT || 30), 15 * 60_0
 // A first sync of a big library pages through many requests, so sync has
 // its own, larger allowance per account.
 const syncLimited = limiter(600, 60_000);
+// Friends, sharing and chat, per account. Looking people up has a smaller
+// allowance so it cannot be used to test many email addresses.
+const socialLimited = limiter(300, 60_000);
+const lookupLimited = limiter(30, 60_000);
 
 // Behind a host's load balancer every request arrives from the proxy, so the
 // forwarded address is used instead. Only enable where a proxy really sets it.
@@ -206,8 +214,8 @@ const routes = {
 
 const bearer = (req) => /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization ?? ''))?.[1];
 
-/** Routes that need a database. `user` is set for routes marked signedIn. */
-function accountRoutes(accounts, sync) {
+/** Routes that need a database. `user` is set for every route not marked open. */
+function accountRoutes(accounts, sync, { social, sharing, chat }) {
   const ua = (ctx) => ctx.req.headers['user-agent'];
   return {
     // Open: rate limited per IP.
@@ -224,7 +232,48 @@ function accountRoutes(accounts, sync) {
     'POST /v1/auth/verify/resend': { run: (b, { user }) => accounts.resendVerification(user) },
     'POST /v1/auth/delete': { run: (b, { user }) => accounts.deleteAccount(user, b) },
     'POST /v1/sync/pull': { sync: true, run: (b, { user }) => sync.pull(user.id, b) },
-    'POST /v1/sync/push': { sync: true, big: true, run: (b, { user }) => sync.push(user.id, b) },
+    'POST /v1/sync/push': {
+      sync: true,
+      big: true,
+      run: async (b, { user }) => {
+        const out = await sync.push(user.id, b);
+        if (out.count) await sharing.changed(user.id);
+        return out;
+      },
+    },
+
+    // Profiles and friends.
+    'POST /v1/social/invite': { open: true, run: (b) => social.inviteLookup(b) },
+    'POST /v1/social/username': { social: true, run: (b, { user }) => social.setUsername(user, b) },
+    'POST /v1/social/invite/reset': { social: true, run: (b, { user }) => social.resetInvite(user) },
+    'GET /v1/social/summary': { social: true, run: (b, { user }) => social.summary(user) },
+    'GET /v1/friends': { social: true, run: (b, { user }) => social.friends(user) },
+    'POST /v1/friends/search': { lookup: true, run: (b, { user }) => social.search(user, b) },
+    'POST /v1/friends/request': { lookup: true, run: (b, { user }) => social.request(user, b) },
+    'POST /v1/friends/respond': { social: true, run: (b, { user }) => social.respond(user, b) },
+    'POST /v1/friends/remove': { social: true, run: (b, { user }) => social.remove(user, b) },
+
+    // Shared folders.
+    'GET /v1/share/folders': { social: true, run: (b, { user }) => sharing.list(user) },
+    'POST /v1/share/members': { social: true, run: (b, { user }) => sharing.members(user, b) },
+    'POST /v1/share/set': { social: true, run: (b, { user }) => sharing.setMember(user, b) },
+    'POST /v1/share/posts': { social: true, run: (b, { user }) => sharing.posts(user, b) },
+    'POST /v1/share/add': { social: true, run: (b, { user }) => sharing.add(user, b) },
+    'POST /v1/share/remove': { social: true, run: (b, { user }) => sharing.remove(user, b) },
+    'POST /v1/share/leave': { social: true, run: (b, { user }) => sharing.leave(user, b) },
+
+    // Chat.
+    'GET /v1/chat/conversations': { social: true, run: (b, { user }) => chat.conversations(user) },
+    'POST /v1/chat/direct': { social: true, run: (b, { user }) => chat.direct(user, b) },
+    'POST /v1/chat/group': { social: true, run: (b, { user }) => chat.group(user, b) },
+    'POST /v1/chat/messages': { social: true, run: (b, { user }) => chat.messages(user, b) },
+    'POST /v1/chat/send': { social: true, run: (b, { user }) => chat.send(user, b) },
+    'POST /v1/chat/read': { social: true, run: (b, { user }) => chat.read(user, b) },
+    'POST /v1/chat/delete': { social: true, run: (b, { user }) => chat.deleteMessage(user, b) },
+    'POST /v1/chat/rename': { social: true, run: (b, { user }) => chat.rename(user, b) },
+    'POST /v1/chat/add': { social: true, run: (b, { user }) => chat.addMembers(user, b) },
+    'POST /v1/chat/remove': { social: true, run: (b, { user }) => chat.removeMember(user, b) },
+    'POST /v1/chat/leave': { social: true, run: (b, { user }) => chat.leave(user, b) },
   };
 }
 
@@ -268,9 +317,13 @@ async function emailLinkPage(req, res, path, accounts) {
 export function createServer({ db = null, mail } = {}) {
   const accounts = db ? new Accounts(db, mail && { mail }) : null;
   const sync = db ? new Sync(db) : null;
-  const dbRoutes = db ? accountRoutes(accounts, sync) : {};
+  const hub = new Hub();
+  const social = db ? new Social(db, hub) : null;
+  const sharing = db ? new Sharing(db, hub, social) : null;
+  const chat = db ? new Chat(db, hub, social, sharing) : null;
+  const dbRoutes = db ? accountRoutes(accounts, sync, { social, sharing, chat }) : {};
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     try {
       const path = new URL(req.url, 'http://x').pathname;
       // Browsers ask permission first; the web app runs on another origin.
@@ -285,6 +338,16 @@ export function createServer({ db = null, mail } = {}) {
       }
 
       if ((req.method === 'GET' || req.method === 'HEAD') && !path.startsWith('/v1/')) return serveStatic(path, req, res);
+
+      // Live updates: one long-lived response per open app.
+      if (req.method === 'GET' && path === '/v1/events') {
+        if (!db) return send(res, 503, { error: 'Accounts are not set up on this server yet.', code: 'accounts_off' });
+        if (APP_KEY && req.headers['x-app-key'] !== APP_KEY) return send(res, 401, { error: 'unauthorized' });
+        const user = await accounts.authenticate(bearer(req));
+        if (!user) return send(res, 401, { error: 'Please sign in again.', code: 'signed_out' });
+        if (!hub.open(user.id, req, res, CORS)) return send(res, 429, { error: 'Too many open windows', code: 'rate_limited' });
+        return;
+      }
 
       const key = `${req.method} ${path}`;
       const route = dbRoutes[key];
@@ -311,14 +374,21 @@ export function createServer({ db = null, mail } = {}) {
         ctx.user = await accounts.authenticate(bearer(req));
         if (!ctx.user) return send(res, 401, { error: 'Please sign in again.', code: 'signed_out' });
         if (route.sync && syncLimited(ctx.user.id)) return send(res, 429, { error: 'slow down', code: 'rate_limited' });
+        if ((route.social || route.lookup) && socialLimited(ctx.user.id)) return send(res, 429, { error: 'slow down', code: 'rate_limited' });
+        if (route.lookup && lookupLimited(ctx.user.id)) {
+          return send(res, 429, { error: 'Too many searches. Wait a minute and try again.', code: 'rate_limited' });
+        }
       }
       const body = req.method === 'GET' ? {} : await readJson(req, route.big ? 8 * 1024 * 1024 : 64 * 1024);
       send(res, 200, await route.run(body, ctx));
     } catch (err) {
       if (!err.status) console.error(err);
+      if (res.headersSent) return res.end();
       send(res, err.status || 500, { error: err.status ? err.message : 'internal error', ...(err.code && { code: err.code }) });
     }
   });
+  server.hub = hub;
+  return server;
 }
 
 async function main() {

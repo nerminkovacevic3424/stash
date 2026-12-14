@@ -83,6 +83,72 @@ create table if not exists posts (
   primary key (user_id, id)
 );
 create index if not exists posts_sync on posts (user_id, seq);
+
+-- ---- social: profiles, friends, shared folders, chat ----
+
+alter table users add column if not exists username text;
+create unique index if not exists users_username on users (username);
+alter table users add column if not exists invite_code text not null
+  default substr(md5(random()::text || clock_timestamp()::text), 1, 12);
+create unique index if not exists users_invite on users (invite_code);
+
+-- Who added a post to someone else's shared folder. Not synced to devices.
+alter table posts add column if not exists added_by uuid references users on delete set null;
+
+-- Two rows per pair, one from each side: 'outgoing', 'incoming' or 'friends'.
+create table if not exists friendships (
+  user_id uuid not null references users on delete cascade,
+  other_id uuid not null references users on delete cascade,
+  state text not null,
+  created_at timestamptz not null default now(),
+  primary key (user_id, other_id)
+);
+create index if not exists friendships_other on friendships (other_id);
+
+-- A folder in owner_id's library that member_id can see ('viewer') or also change ('editor').
+create table if not exists folder_members (
+  owner_id uuid not null references users on delete cascade,
+  folder_id text not null,
+  member_id uuid not null references users on delete cascade,
+  role text not null,
+  added_at timestamptz not null default now(),
+  primary key (owner_id, folder_id, member_id)
+);
+create index if not exists folder_members_member on folder_members (member_id);
+
+create table if not exists conversations (
+  id uuid primary key default gen_random_uuid(),
+  kind text not null,
+  direct_key text unique,
+  title text not null default '',
+  created_by uuid references users on delete set null,
+  created_at timestamptz not null default now(),
+  last_message_at timestamptz not null default now()
+);
+
+create table if not exists conversation_members (
+  conversation_id uuid not null references conversations on delete cascade,
+  user_id uuid not null references users on delete cascade,
+  role text not null default 'member',
+  joined_at timestamptz not null default now(),
+  last_read_id bigint not null default 0,
+  primary key (conversation_id, user_id)
+);
+create index if not exists conversation_members_user on conversation_members (user_id);
+
+create table if not exists messages (
+  id bigserial primary key,
+  conversation_id uuid not null references conversations on delete cascade,
+  sender_id uuid references users on delete set null,
+  client_id text,
+  kind text not null default 'text',
+  body text not null default '',
+  attachment jsonb,
+  created_at timestamptz not null default now(),
+  deleted_at timestamptz
+);
+create index if not exists messages_conversation on messages (conversation_id, id);
+create unique index if not exists messages_client on messages (sender_id, client_id);
 `;
 
 /**
