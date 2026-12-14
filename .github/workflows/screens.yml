@@ -2,14 +2,19 @@ name: App screenshots
 
 # Renders the phone app's screens (test_screens/screens_test.dart) and commits
 # the pictures to test_screens/shots on the branch it ran on, for design review.
+# Runs by hand, or on a push to a branch other than main whose commit message
+# contains [shots].
 on:
   workflow_dispatch:
+  push:
+    branches-ignore: [main]
 
 permissions:
   contents: write
 
 jobs:
   shots:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[shots]')
     runs-on: ubuntu-latest
     defaults:
       run:
