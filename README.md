@@ -66,7 +66,7 @@ With Railway:
 2. Add a database: in the project click **Create → Database → PostgreSQL**.
 3. In the Swoopsy service's **Variables** tab add `DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (accounts and sync), `RESEND_API_KEY` and `MAIL_FROM` (confirmation and reset emails, see [Accounts and sync](#4-accounts-and-sync)), `ANTHROPIC_API_KEY`, and `META_APP_TOKEN`, `APP_KEY` if you use them. If `APP_KEY` is set, also add `STASH_APP_KEY` with the same value: the build bakes it into the web app.
 4. In **Settings → Networking** click **Generate Domain** to get the public `https://….up.railway.app` address. Opening it shows the web app.
-5. For the APK: the APK workflow already uses the live Railway address (`https://stash-backend-production-e41d454f.up.railway.app`). To point it elsewhere, set the `STASH_BACKEND_URL` Actions variable in GitHub. On an existing install: **⋮ → Settings → Server**, paste the URL and tap **Save and test**.
+5. For the APK: the APK workflow already uses the live address (`https://swoopsy.space`, a custom domain on the Railway service). To point it elsewhere, set the `STASH_BACKEND_URL` Actions variable in GitHub. On an existing install: **⋮ → Settings → Server**, paste the URL and tap **Save and test**.
 
 Every push to `main` redeploys. The first build takes a few minutes because it compiles the web app; the "Server image" workflow runs the same build on each pull request.
 
