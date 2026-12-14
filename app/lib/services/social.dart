@@ -3,9 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 
-import '../config.dart';
 import 'api.dart';
 import 'auth.dart';
 
@@ -254,7 +252,8 @@ class Social extends ChangeNotifier {
   final _events = StreamController<SocialEvent>.broadcast();
   Stream<SocialEvent> get events => _events.stream;
 
-  http.Client? _stream;
+  StreamSubscription<String>? _sub;
+  Completer<void>? _ended;
   int _retry = 0;
   bool _wanted = false;
 
@@ -275,12 +274,15 @@ class Social extends ChangeNotifier {
 
   /// A server call that throws [SocialError] with a message for the screen.
   Future<Map<String, dynamic>> call(String path, {Map<String, Object?>? body, bool get = false}) async {
+    final token = auth.token;
     try {
-      return await api.call(path, body: body, get: get, token: auth.token);
+      return await api.call(path, body: body, get: get, token: token);
     } on Unreachable {
       throw const SocialError('Can\'t reach the Swoopsy server. Check your connection and try again.');
     } on ApiError catch (e) {
-      if (e.signedOut) await auth.sessionExpired();
+      // Only if it is still the same session: an answer for an account that
+      // has since signed out must not sign out the next one.
+      if (e.signedOut && token != null && auth.token == token) await auth.sessionExpired();
       throw SocialError(e.message);
     }
   }
@@ -465,8 +467,11 @@ class Social extends ChangeNotifier {
 
   void disconnect() {
     _wanted = false;
-    _stream?.close();
-    _stream = null;
+    final sub = _sub;
+    _sub = null;
+    if (sub != null) unawaited(sub.cancel());
+    final ended = _ended;
+    if (ended != null && !ended.isCompleted) ended.complete();
     live = false;
   }
 
@@ -484,46 +489,61 @@ class Social extends ChangeNotifier {
   Future<void> _run(int generation) async {
     bool current() => _wanted && generation == _generation;
     while (current() && auth.hasAccount) {
-      final client = http.Client();
-      _stream = client;
+      final token = auth.token;
+      if (token == null) break;
       try {
-        final req = http.Request('GET', Uri.parse('${api.baseUrl}/v1/events'))
-          ..headers['authorization'] = 'Bearer ${auth.token}'
-          ..headers['accept'] = 'text/event-stream';
-        if (Config.appKey.isNotEmpty) req.headers['x-app-key'] = Config.appKey;
-        final res = await client.send(req);
+        final res = await api.openStream('/v1/events', token: token);
+        if (!current() || res.statusCode != 200) unawaited(res.stream.listen(null).cancel());
+        if (!current()) break;
         if (res.statusCode == 401) {
-          await auth.sessionExpired();
+          if (auth.token == token) await auth.sessionExpired();
           break;
         }
+        // A server without live updates: the app still works, just without them.
+        if (res.statusCode == 404) break;
         if (res.statusCode != 200) throw Exception('events ${res.statusCode}');
+        final ended = Completer<void>();
+        _ended = ended;
         var buf = '';
-        await for (final chunk in res.stream.transform(utf8.decoder)) {
-          buf += chunk;
-          int i;
-          while ((i = buf.indexOf('\n\n')) >= 0) {
-            final block = buf.substring(0, i);
-            buf = buf.substring(i + 2);
-            String? type;
-            var data = '{}';
-            for (final line in block.split('\n')) {
-              if (line.startsWith('event: ')) type = line.substring(7);
-              if (line.startsWith('data: ')) data = line.substring(6);
-            }
-            if (type == null) continue;
-            Map<String, dynamic> map;
-            try {
-              map = jsonDecode(data) as Map<String, dynamic>;
-            } catch (_) {
-              map = const {};
-            }
-            if (current()) _handle(type, map);
-          }
+        void finish([Object? _]) {
+          if (!ended.isCompleted) ended.complete();
         }
+
+        _sub = res.stream
+            .transform(utf8.decoder)
+            .listen(
+              (chunk) {
+                buf += chunk;
+                int i;
+                while ((i = buf.indexOf('\n\n')) >= 0) {
+                  final block = buf.substring(0, i);
+                  buf = buf.substring(i + 2);
+                  String? type;
+                  var data = '{}';
+                  for (final line in block.split('\n')) {
+                    if (line.startsWith('event: ')) type = line.substring(7);
+                    if (line.startsWith('data: ')) data = line.substring(6);
+                  }
+                  if (type == null) continue;
+                  Map<String, dynamic> map;
+                  try {
+                    map = jsonDecode(data) as Map<String, dynamic>;
+                  } catch (_) {
+                    map = const {};
+                  }
+                  if (current()) _handle(type, map);
+                }
+              },
+              onError: finish,
+              onDone: finish,
+              cancelOnError: true,
+            );
+        await ended.future;
       } catch (_) {
         // Dropped: wait and reconnect.
       } finally {
-        client.close();
+        _sub = null;
+        _ended = null;
       }
       if (!current()) break;
       if (live) {

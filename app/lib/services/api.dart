@@ -116,6 +116,16 @@ class Api {
     );
   }
 
+  /// Opens a long-lived response (the live updates stream). The caller
+  /// cancels the body's subscription to close it.
+  Future<http.StreamedResponse> openStream(String path, {required String token}) {
+    final req = http.Request('GET', Uri.parse('$_base$path'))
+      ..headers['authorization'] = 'Bearer $token'
+      ..headers['accept'] = 'text/event-stream';
+    if (Config.appKey.isNotEmpty) req.headers['x-app-key'] = Config.appKey;
+    return _client.send(req).timeout(const Duration(seconds: 20));
+  }
+
   /// Resolves short links and fetches the preview: from the phone first
   /// (the platforms answer devices more readily than servers), then through
   /// the backend if that found nothing. Throws [Unreachable] only when
