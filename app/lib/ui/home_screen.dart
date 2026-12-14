@@ -123,7 +123,7 @@ class HomeScreen extends StatelessWidget {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'Stash',
+                                  'Swoopsy',
                                   style: theme.textTheme.headlineLarge?.copyWith(
                                     fontWeight: FontWeight.w800,
                                     letterSpacing: -0.8,
@@ -316,7 +316,7 @@ Future<void> addLinkFlow(BuildContext context, Store store) async {
   final text = await promptText(
     context,
     title: 'Add a link',
-    message: 'Paste a video or post link. A folder someone sent you from Stash works too.',
+    message: 'Paste a video or post link. A folder someone sent you from Swoopsy works too.',
     hint: 'https://…',
     initial: extractUrl(clip) ?? '',
     confirmLabel: 'Continue',
@@ -390,7 +390,7 @@ class _SurpriseCard extends StatelessWidget {
                           ),
                         ),
                         Text(
-                          'Let Stash pick one of your $count unwatched saves',
+                          'Let Swoopsy pick one of your $count unwatched saves',
                           style: theme.textTheme.bodySmall?.copyWith(color: scheme.onPrimaryContainer),
                         ),
                       ],
@@ -720,7 +720,7 @@ class _EmptyState extends StatelessWidget {
           if (kIsWeb) ...[
             step('1', 'Copy the link of a video or post'),
             step('2', 'Choose Add a link and paste it'),
-            step('3', 'Save. Stash picks the folder'),
+            step('3', 'Save. Swoopsy picks the folder'),
             const SizedBox(height: 12),
             FilledButton.icon(
               onPressed: onAddLink,
@@ -729,8 +729,8 @@ class _EmptyState extends StatelessWidget {
             ),
           ] else ...[
             step('1', 'Open a video in Instagram, TikTok, YouTube or Facebook'),
-            step('2', 'Tap Share, then choose Stash'),
-            step('3', 'Tap Save. Stash picks the folder'),
+            step('2', 'Tap Share, then choose Swoopsy'),
+            step('3', 'Tap Save. Swoopsy picks the folder'),
             const SizedBox(height: 12),
             FilledButton.tonalIcon(
               onPressed: onCreate,

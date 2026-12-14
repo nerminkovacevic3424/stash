@@ -8,6 +8,7 @@ import 'data/repo.dart';
 import 'data/store.dart';
 import 'services/api.dart';
 import 'services/reminders.dart';
+import 'services/sounds.dart';
 import 'services/sync.dart';
 import 'share/share_sheet.dart';
 import 'ui/auth_screens.dart';
@@ -25,7 +26,7 @@ Future<void> main() async {
   final repo = await Repo.open();
   final store = Store(repo, backendUrl: await repo.kv(backendUrlKey));
   // Independent: read the library while the sync client starts up.
-  await Future.wait([SyncService.init(), store.reload()]);
+  await Future.wait([SyncService.init(), store.reload(), SaveSound.load(repo)]);
   await store.auth.load();
   // People who already have saves do not need the tour.
   final onboarded = await repo.kv(_onboardedKey) != null || store.total > 0;
@@ -38,6 +39,7 @@ Future<void> main() async {
 Future<void> shareMain() async {
   WidgetsFlutterBinding.ensureInitialized();
   final repo = await Repo.open();
+  await SaveSound.load(repo);
   runApp(
     ShareApp(
       repo: repo,
@@ -134,7 +136,7 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'Stash',
+    title: 'Swoopsy',
     debugShowCheckedModeBanner: false,
     navigatorKey: _navigator,
     // Wide windows (desktop browsers, tablets in landscape) get a sidebar

@@ -327,7 +327,7 @@ class _FolderScreenState extends State<FolderScreen> {
                               ? 'No favorites yet. Open a post\'s details and tap the heart.'
                               : widget.unwatchedOnly
                               ? 'All caught up. Everything you saved has been opened.'
-                              : 'No posts here yet. Share a video or post to Stash to save it.',
+                              : 'No posts here yet. Share a video or post to Swoopsy to save it.',
                           textAlign: TextAlign.center,
                           style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                         ),

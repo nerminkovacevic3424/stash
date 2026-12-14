@@ -9,6 +9,7 @@ import '../models.dart';
 import '../services/api.dart';
 import '../services/link_parser.dart';
 import '../services/reminders.dart';
+import '../services/sounds.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'share_controller.dart';
@@ -55,6 +56,7 @@ class _ShareSheetState extends State<ShareSheet> {
   bool _creating = false;
   bool _closing = false;
   bool _reminderSet = false;
+  bool _swooped = false;
 
   @override
   void initState() {
@@ -82,6 +84,10 @@ class _ShareSheetState extends State<ShareSheet> {
     setState(() {});
     if (c.stage == ShareStage.saved && !_closing) {
       HapticFeedback.mediumImpact();
+      if (!_swooped) {
+        _swooped = true;
+        unawaited(SaveSound.play());
+      }
       final id = c.savedPostId;
       if (id != null && c.remindAt != null && !_reminderSet) {
         _reminderSet = true;
@@ -214,7 +220,7 @@ class _ShareSheetState extends State<ShareSheet> {
           Text('Nothing to save here', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
           const SizedBox(height: 6),
           Text(
-            'Stash saves links. Share a video or post from Instagram, TikTok, YouTube, Facebook or any site.',
+            'Swoopsy saves links. Share a video or post from Instagram, TikTok, YouTube, Facebook or any site.',
             style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
           ),
           const SizedBox(height: 20),
@@ -463,7 +469,7 @@ class _BulkPreview extends StatelessWidget {
               Text('$count links', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
               const SizedBox(height: 5),
               Text(
-                'Saved together. Previews and descriptions fill in when you open Stash.',
+                'Saved together. Previews and descriptions fill in when you open Swoopsy.',
                 style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant, height: 1.3),
               ),
             ],

@@ -98,7 +98,7 @@ class Post {
   final String? aiDescription;
   final bool favorite;
 
-  /// Opened from Stash at least once (or marked by hand).
+  /// Opened from Swoopsy at least once (or marked by hand).
   final bool watched;
 
   /// Topic tags chosen by the AI, lowercase.

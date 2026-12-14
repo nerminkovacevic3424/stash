@@ -3,7 +3,7 @@ import 'dart:convert';
 import '../models.dart';
 import 'repo.dart';
 
-/// Marks a Stash backup file, so any other JSON is refused politely.
+/// Marks a Swoopsy backup file, so any other JSON is refused politely.
 const backupKind = 'stash-backup';
 const backupVersion = 1;
 
@@ -52,13 +52,13 @@ Future<RestoreResult> importLibrary(Repo repo, String text) async {
   try {
     data = jsonDecode(text);
   } on FormatException {
-    throw const BackupFormatException('This file is not a Stash backup.');
+    throw const BackupFormatException('This file is not a Swoopsy backup.');
   }
   if (data is! Map || data['kind'] != backupKind) {
-    throw const BackupFormatException('This file is not a Stash backup.');
+    throw const BackupFormatException('This file is not a Swoopsy backup.');
   }
   if ((data['version'] as int? ?? 0) > backupVersion) {
-    throw const BackupFormatException('This backup was made by a newer version of Stash. Update the app first.');
+    throw const BackupFormatException('This backup was made by a newer version of Swoopsy. Update the app first.');
   }
   final folders = [
     for (final f in data['folders'] as List? ?? const [])

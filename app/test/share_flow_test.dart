@@ -255,7 +255,7 @@ void main() {
 
   test('a folder sent as text is imported as one folder', () async {
     final c = await share(
-      '📁 Trip ideas — shared from Stash\n\nHidden beaches\nhttps://www.instagram.com/reel/AAA111/\n\n'
+      '📁 Trip ideas — shared from Swoopsy\n\nHidden beaches\nhttps://www.instagram.com/reel/AAA111/\n\n'
       'https://youtu.be/dQw4w9WgXcQ\nhttps://vimeo.com/76979871\nhttps://youtu.be/dQw4w9WgXcQ',
     );
     expect(c.isBulk, isTrue);
@@ -268,7 +268,7 @@ void main() {
 
     // Sharing it again adds nothing and reuses the folder.
     final again = await share(
-      '📁 Trip ideas — shared from Stash\nhttps://youtu.be/dQw4w9WgXcQ\nhttps://vimeo.com/76979871',
+      '📁 Trip ideas — shared from Swoopsy\nhttps://youtu.be/dQw4w9WgXcQ\nhttps://vimeo.com/76979871',
     );
     expect(again.selected?.id, folder.id);
     await again.save('');

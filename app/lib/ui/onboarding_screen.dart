@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'logo.dart';
 
-/// Three screens shown once, on first launch. The share menu is how Stash is
+/// Three screens shown once, on first launch. The share menu is how Swoopsy is
 /// used, and nobody finds that by exploring the app.
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key, required this.onDone});
@@ -22,17 +22,17 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         ? (
             Icons.add_link_rounded,
             'Paste a link',
-            'Copy the link of a video or post from Instagram, TikTok, YouTube or any site, and add it to Stash.',
+            'Copy the link of a video or post from Instagram, TikTok, YouTube or any site, and add it to Swoopsy.',
           )
         : (
             Icons.ios_share_rounded,
-            'Share to Stash',
-            'In Instagram, TikTok, YouTube or any app, tap Share on a video or post and choose Stash.',
+            'Share to Swoopsy',
+            'In Instagram, TikTok, YouTube or any app, tap Share on a video or post and choose Swoopsy.',
           ),
     (
       Icons.auto_awesome_rounded,
       'It files itself',
-      'Stash reads the post, writes a short description and picks a folder, or makes a new one. One tap on Save and you are back in your feed.',
+      'Swoopsy reads the post, writes a short description and picks a folder, or makes a new one. One tap on Save and you are back in your feed.',
     ),
     (
       Icons.notifications_active_outlined,

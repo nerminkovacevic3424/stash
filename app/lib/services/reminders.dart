@@ -51,7 +51,7 @@ class Reminders {
   static AndroidFlutterLocalNotificationsPlugin? get _android =>
       _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
 
-  /// Whether Stash is currently allowed to show notifications.
+  /// Whether Swoopsy is currently allowed to show notifications.
   static Future<bool> enabled() async {
     try {
       await init();
@@ -95,7 +95,7 @@ class Reminders {
       context,
       icon: Icons.notifications_active_outlined,
       title: 'Turn on notifications?',
-      message: 'Stash uses them only for the reminders you set, to bring a saved post back at the time you chose.',
+      message: 'Swoopsy uses them only for the reminders you set, to bring a saved post back at the time you chose.',
       confirmLabel: 'Turn on',
       cancelLabel: 'Not now',
     );
@@ -110,7 +110,7 @@ class Reminders {
       icon: Icons.notifications_off_outlined,
       title: 'Notifications are blocked',
       message:
-          'Your phone is not letting Stash ask again. Open settings, turn on "Allow notifications", '
+          'Your phone is not letting Swoopsy ask again. Open settings, turn on "Allow notifications", '
           'then come back and set the reminder.',
       confirmLabel: 'Open settings',
     );

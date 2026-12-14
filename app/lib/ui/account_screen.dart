@@ -5,6 +5,7 @@ import '../data/store.dart';
 import '../services/api.dart';
 import '../services/auth.dart';
 import '../services/reminders.dart';
+import '../services/sounds.dart';
 import 'dialogs.dart';
 import 'auth_screens.dart';
 
@@ -25,6 +26,21 @@ class AccountScreen extends StatelessWidget {
           _Card(icon: Icons.notifications_none_rounded, child: _NotificationsSection()),
           SizedBox(height: 16),
         ],
+        _Card(
+          padding: const EdgeInsets.fromLTRB(20, 8, 12, 8),
+          child: ValueListenableBuilder<bool>(
+            valueListenable: SaveSound.enabled,
+            builder: (context, on, _) => SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              secondary: const Icon(Icons.volume_up_outlined),
+              title: const Text('Swoop sound'),
+              subtitle: const Text('Play a little swoop when a video is saved.'),
+              value: on,
+              onChanged: (v) => SaveSound.setEnabled(store.repo, v),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
         _Card(
           icon: Icons.cloud_outlined,
           child: _ServerSection(store: store),
@@ -432,7 +448,7 @@ class _ServerSectionState extends State<_ServerSection> {
         Text('Server', style: theme.textTheme.titleMedium),
         const SizedBox(height: 8),
         Text(
-          'The AI (descriptions, folders, search) runs on your Stash server. '
+          'The AI (descriptions, folders, search) runs on your Swoopsy server. '
           'Saving still works without it, into the last used folder.',
           style: muted,
         ),

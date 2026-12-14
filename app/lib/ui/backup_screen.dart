@@ -41,7 +41,7 @@ class _BackupScreenState extends State<BackupScreen> {
     final d = DateTime.now();
     String two(int n) => n.toString().padLeft(2, '0');
     final saved = await FilePicker.saveFile(
-      dialogTitle: 'Save your Stash backup',
+      dialogTitle: 'Save your Swoopsy backup',
       fileName: 'stash-backup-${d.year}-${two(d.month)}-${two(d.day)}.json',
       bytes: Uint8List.fromList(utf8.encode(json)),
       mimeType: 'application/json',
@@ -50,7 +50,7 @@ class _BackupScreenState extends State<BackupScreen> {
   });
 
   Future<void> _import() => _run(() async {
-    final file = await FilePicker.pickFile(dialogTitle: 'Choose a Stash backup');
+    final file = await FilePicker.pickFile(dialogTitle: 'Choose a Swoopsy backup');
     if (file == null) return;
     final text = utf8.decode(await file.readAsBytes(), allowMalformed: true);
     final r = await importLibrary(store.repo, text);
