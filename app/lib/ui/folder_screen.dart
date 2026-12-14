@@ -6,6 +6,8 @@ import 'folder_sheets.dart';
 import 'post_card.dart';
 import 'undo.dart';
 import 'widgets.dart';
+import 'social/chats_screen.dart';
+import 'social/shared_screens.dart';
 
 /// A grid of saved posts: one folder, or (with no [folderId]) every post,
 /// optionally narrowed to favorites, not-yet-watched posts or one tag.
@@ -277,7 +279,18 @@ class _FolderScreenState extends State<FolderScreen> {
                 PopupMenuButton<String>(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                   onSelected: (v) async {
-                    if (v == 'send') {
+                    if (v == 'share') {
+                      await shareFolderSheet(context, store, folder);
+                    } else if (v == 'chat') {
+                      await sendToChat(context, store, {
+                        'type': 'folder',
+                        'ownerId': store.auth.user?.id,
+                        'folderId': folder.id,
+                        'name': folder.name,
+                        'emoji': folder.emoji,
+                        'color': folder.color,
+                      });
+                    } else if (v == 'send') {
                       await sendFolder(context, store, folder);
                     } else if (v == 'edit') {
                       await editFolderFlow(context, store, folder);
@@ -286,7 +299,11 @@ class _FolderScreenState extends State<FolderScreen> {
                     }
                   },
                   itemBuilder: (_) => [
-                    const PopupMenuItem(value: 'send', child: Text('Send folder to someone')),
+                    if (store.auth.hasAccount) ...const [
+                      PopupMenuItem(value: 'share', child: Text('Share with friends')),
+                      PopupMenuItem(value: 'chat', child: Text('Send in a chat')),
+                    ],
+                    const PopupMenuItem(value: 'send', child: Text('Send as text')),
                     if (!folder.isUnsorted) ...const [
                       PopupMenuItem(value: 'edit', child: Text('Rename, emoji and color')),
                       PopupMenuItem(value: 'delete', child: Text('Delete folder')),

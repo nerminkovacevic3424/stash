@@ -15,6 +15,8 @@ import 'folder_sheets.dart';
 import 'post_details.dart';
 import 'undo.dart';
 import 'widgets.dart';
+import 'social/chats_screen.dart';
+import 'social/common.dart' show postAttachment;
 
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -85,12 +87,14 @@ Future<void> openPost(BuildContext context, Store store, Post post) async {
   }
 }
 
-enum PostAction { open, favorite, watched, remind, move, note, copy, delete }
+enum PostAction { open, favorite, watched, remind, move, note, copy, send, delete }
 
 Future<void> runPostAction(BuildContext context, Store store, Post post, PostAction action) async {
   switch (action) {
     case PostAction.open:
       await openPost(context, store, post);
+    case PostAction.send:
+      await sendToChat(context, store, postAttachment(post));
     case PostAction.move:
       final target = await pickFolder(context, store, currentId: post.folderId);
       if (target == null) return;
@@ -104,8 +108,9 @@ Future<void> runPostAction(BuildContext context, Store store, Post post, PostAct
       await store.mutate(() => store.repo.setWatched([post.id], !post.watched));
     case PostAction.remind:
       if (kIsWeb) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Reminders are available in the phone app')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Reminders are available in the phone app')));
         return;
       }
       final when = await pickReminder(context, current: post.remindAt);

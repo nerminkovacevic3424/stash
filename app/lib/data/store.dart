@@ -6,6 +6,7 @@ import '../models.dart';
 import '../services/api.dart';
 import '../services/auth.dart';
 import '../services/pending_queue.dart';
+import '../services/social.dart';
 import '../services/suggester.dart';
 import '../services/sync.dart';
 import 'repo.dart';
@@ -19,6 +20,35 @@ class Store extends ChangeNotifier {
     auth = Auth(repo, this.api);
     sync = SyncService(repo, this.api, auth);
     auth.beforeSignIn = sync.adopt;
+    social = Social(this.api, auth);
+    // A friend changed a folder of yours that you share with them.
+    social.onSync = () => unawaited(background());
+    _token = auth.token;
+    auth.addListener(_onAuth);
+  }
+
+  late final Social social;
+  String? _token;
+
+  /// Opens the live connection for the account restored at launch, or after
+  /// the app comes back to the foreground.
+  void startSocial() {
+    _token = auth.token;
+    if (!auth.hasAccount) return;
+    social.connect();
+    unawaited(social.refresh());
+  }
+
+  /// Signed out or into another account: drop the old social lists and
+  /// connect again as the new account.
+  void _onAuth() {
+    if (auth.token == _token) return;
+    _token = auth.token;
+    social.reset();
+    if (auth.hasAccount) {
+      social.connect();
+      unawaited(social.refresh());
+    }
   }
 
   final Repo repo;

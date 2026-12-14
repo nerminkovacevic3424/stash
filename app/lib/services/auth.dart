@@ -9,7 +9,14 @@ import 'api.dart';
 /// Who is using the app: an account on the Swoopsy server, or a guest whose
 /// library lives only on this device.
 class AuthUser {
-  const AuthUser({required this.id, required this.email, required this.name, this.emailVerified = false});
+  const AuthUser({
+    required this.id,
+    required this.email,
+    required this.name,
+    this.emailVerified = false,
+    this.username,
+    this.inviteCode,
+  });
 
   /// Someone using the app without an account.
   static const guest = AuthUser(id: '', email: '', name: '');
@@ -18,6 +25,12 @@ class AuthUser {
   final String email;
   final String name;
   final bool emailVerified;
+
+  /// The @name friends find you by; null until chosen.
+  final String? username;
+
+  /// The code in your personal invite link.
+  final String? inviteCode;
 
   bool get isGuest => id.isEmpty;
   String get initial {
@@ -30,9 +43,18 @@ class AuthUser {
     email: j['email'] as String,
     name: j['name'] as String? ?? '',
     emailVerified: j['emailVerified'] == true,
+    username: j['username'] as String?,
+    inviteCode: j['inviteCode'] as String?,
   );
 
-  Map<String, Object?> toJson() => {'id': id, 'email': email, 'name': name, 'emailVerified': emailVerified};
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'email': email,
+    'name': name,
+    'emailVerified': emailVerified,
+    'username': username,
+    'inviteCode': inviteCode,
+  };
 }
 
 /// Thrown with a message that can be shown to the user as is.

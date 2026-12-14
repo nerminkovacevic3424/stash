@@ -10,6 +10,9 @@ import 'home_screen.dart';
 import 'logo.dart';
 import 'search_screen.dart';
 import 'tidy_screen.dart';
+import 'social/chats_screen.dart';
+import 'social/friends_screen.dart';
+import 'social/shared_screens.dart';
 
 /// From this window width up, the app shows a sidebar beside its screens.
 const wideLayoutWidth = 1000.0;
@@ -62,7 +65,10 @@ class _WideShellState extends State<WideShell> {
           width: 280,
           child: Material(
             color: scheme.surfaceContainerLow,
-            child: ListenableBuilder(listenable: store, builder: (context, _) => _sidebar(context)),
+            child: ListenableBuilder(
+              listenable: Listenable.merge([store, store.social]),
+              builder: (context, _) => _sidebar(context),
+            ),
           ),
         ),
         VerticalDivider(width: 1, thickness: 1, color: scheme.outlineVariant.withValues(alpha: 0.5)),
@@ -142,6 +148,45 @@ class _WideShellState extends State<WideShell> {
                   count: store.favorites,
                   color: const Color(0xFFE5484D),
                 ),
+                if (store.auth.hasAccount) ...[
+                  item(
+                    'chats',
+                    Icons.chat_bubble_outline_rounded,
+                    'Chats',
+                    () => ChatsScreen(store: store),
+                    count: store.social.unread > 0 ? store.social.unread : null,
+                  ),
+                  item(
+                    'friends',
+                    Icons.people_outline_rounded,
+                    'Friends',
+                    () => FriendsScreen(store: store),
+                    count: store.social.requests > 0 ? store.social.requests : null,
+                  ),
+                ],
+                if (store.social.shared.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 20, 4, 6),
+                    child: Text(
+                      'Shared with you',
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  for (final f in store.social.shared)
+                    _SidebarItem(
+                      selected: current == 'shared:${f.ownerId}/${f.folderId}',
+                      leading: SizedBox(width: 20, child: Text(f.emoji, style: const TextStyle(fontSize: 16))),
+                      label: f.name,
+                      count: f.count,
+                      onTap: () => _open(
+                        'shared:${f.ownerId}/${f.folderId}',
+                        () => SharedFolderScreen(store: store, ownerId: f.ownerId, folderId: f.folderId),
+                      ),
+                    ),
+                ],
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 20, 4, 6),
                   child: Row(

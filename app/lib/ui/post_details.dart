@@ -274,6 +274,8 @@ class _PostDetails extends StatelessWidget {
               children: [
                 _Action(icon: Icons.drive_file_move_outline, label: 'Move', onTap: () => onAction(PostAction.move)),
                 _Action(icon: Icons.link_rounded, label: 'Copy link', onTap: () => onAction(PostAction.copy)),
+                if (store.auth.hasAccount)
+                  _Action(icon: Icons.send_outlined, label: 'Send', onTap: () => onAction(PostAction.send)),
                 _Action(
                   icon: Icons.delete_outline_rounded,
                   label: 'Delete',

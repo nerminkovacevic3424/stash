@@ -1,0 +1,1063 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../../data/store.dart';
+import '../../models.dart';
+import '../../services/social.dart';
+import '../dialogs.dart';
+import '../widgets.dart';
+import 'common.dart';
+import 'friends_screen.dart';
+import 'shared_screens.dart';
+
+String _time(DateTime t) {
+  final now = DateTime.now();
+  final hm = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  if (t.year == now.year && t.month == now.month && t.day == now.day) return hm;
+  const m = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return '${t.day} ${m[t.month - 1]}';
+}
+
+String _day(DateTime t) {
+  final now = DateTime.now();
+  final d = DateTime(t.year, t.month, t.day);
+  final today = DateTime(now.year, now.month, now.day);
+  if (d == today) return 'Today';
+  if (d == today.subtract(const Duration(days: 1))) return 'Yesterday';
+  const m = [
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
+  ];
+  return '${t.day} ${m[t.month - 1]}${t.year == now.year ? '' : ' ${t.year}'}';
+}
+
+String preview(Message? m, String me) {
+  if (m == null) return 'No messages yet';
+  if (m.deleted) return 'Message deleted';
+  final who = m.kind == 'system' ? '' : (m.sender?.id == me ? 'You: ' : '');
+  if (m.kind == 'post') return '${who}sent a post';
+  if (m.kind == 'folder') return '${who}sent a folder';
+  return '$who${m.text}';
+}
+
+Future<void> openConversation(BuildContext context, Store store, String id) => Navigator.of(context).push(
+  MaterialPageRoute<void>(
+    builder: (_) => ConversationScreen(store: store, conversationId: id),
+  ),
+);
+
+/// New chat: one friend, or several for a group.
+Future<void> newChatFlow(BuildContext context, Store store) async {
+  final kind = await chooseOption<String>(
+    context,
+    title: 'New chat',
+    options: const [
+      Option('direct', Icons.person_outline_rounded, 'Message a friend', 'A chat with one person'),
+      Option('group', Icons.groups_outlined, 'New group', 'Name it and add friends'),
+    ],
+  );
+  if (kind == null || !context.mounted) return;
+  if (kind == 'direct') {
+    final picked = await pickFriends(context, store, title: 'Message a friend', single: true);
+    if (picked == null || picked.isEmpty || !context.mounted) return;
+    final c = await guarded(context, () => store.social.openDirect(picked.first.id));
+    if (c != null && context.mounted) await openConversation(context, store, c.id);
+    return;
+  }
+  final title = await promptText(context, title: 'Name the group', hint: 'e.g. Dinner club', confirmLabel: 'Next');
+  if (title == null || !context.mounted) return;
+  final members = await pickFriends(context, store, title: 'Add friends to "$title"', confirm: 'Create group');
+  if (members == null || members.isEmpty || !context.mounted) return;
+  final c = await guarded(context, () => store.social.createGroup(title.trim(), [for (final m in members) m.id]));
+  if (c != null && context.mounted) await openConversation(context, store, c.id);
+}
+
+/// Pick a chat, then send [attachment] there.
+Future<void> sendToChat(BuildContext context, Store store, Map<String, Object?> attachment) async {
+  if (!store.auth.hasAccount) {
+    toast(context, 'Sign in to send things to friends');
+    return;
+  }
+  unawaited(store.social.refresh());
+  final target = await showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (sheet) => ListenableBuilder(
+      listenable: store.social,
+      builder: (sheet, _) {
+        final social = store.social;
+        final chats = social.conversations.where((c) => c.canSend).toList();
+        final withChat = {
+          for (final c in chats)
+            if (!c.isGroup) ...c.others(social.me).map((p) => p.id),
+        };
+        final friends = social.friends.where((f) => !withChat.contains(f.id)).toList();
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheet).height * 0.75),
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const SheetHeader(title: 'Send to'),
+              if (chats.isEmpty && friends.isEmpty)
+                const Padding(padding: EdgeInsets.all(20), child: Text('Add friends first, on the Friends screen.')),
+              for (final c in chats)
+                ListTile(
+                  leading: AvatarStack(people: c.others(social.me), size: 40),
+                  title: Text(c.titleFor(social.me), maxLines: 1, overflow: TextOverflow.ellipsis),
+                  subtitle: c.isGroup ? Text('${c.members.length} people') : null,
+                  onTap: () => Navigator.pop(sheet, c.id),
+                ),
+              for (final f in friends)
+                ListTile(
+                  leading: PersonAvatar(person: f),
+                  title: Text(f.displayName),
+                  subtitle: f.username == null ? null : Text('@${f.username}'),
+                  onTap: () => Navigator.pop(sheet, 'user:${f.id}'),
+                ),
+              const SizedBox(height: 16),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+  if (target == null || !context.mounted) return;
+  var id = target;
+  if (target.startsWith('user:')) {
+    final c = await guarded(context, () => store.social.openDirect(target.substring(5)));
+    if (c == null) return;
+    id = c.id;
+  }
+  if (!context.mounted) return;
+  final sent = await guarded(context, () => store.social.send(id, attachment: attachment, clientId: newClientId()));
+  if (sent != null && context.mounted) {
+    final c = store.social.conversations.where((x) => x.id == id).firstOrNull;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Sent to ${c?.titleFor(store.social.me) ?? 'chat'}'),
+        action: SnackBarAction(label: 'Open', onPressed: () => openConversation(context, store, id)),
+      ),
+    );
+  }
+}
+
+class ChatsScreen extends StatefulWidget {
+  const ChatsScreen({super.key, required this.store});
+  final Store store;
+
+  @override
+  State<ChatsScreen> createState() => _ChatsScreenState();
+}
+
+class _ChatsScreenState extends State<ChatsScreen> {
+  Store get store => widget.store;
+
+  @override
+  void initState() {
+    super.initState();
+    if (store.auth.hasAccount) unawaited(store.social.refreshConversations().catchError((_) {}));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Chats'),
+        actions: [
+          if (store.auth.hasAccount)
+            ListenableBuilder(
+              listenable: store.social,
+              builder: (context, _) => IconButton(
+                tooltip: 'Friends',
+                icon: Badge(
+                  isLabelVisible: store.social.requests > 0,
+                  label: Text('${store.social.requests}'),
+                  child: const Icon(Icons.people_outline_rounded),
+                ),
+                onPressed: () =>
+                    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => FriendsScreen(store: store))),
+              ),
+            ),
+        ],
+      ),
+      floatingActionButton: store.auth.hasAccount
+          ? FloatingActionButton.extended(
+              onPressed: () => newChatFlow(context, store),
+              icon: const Icon(Icons.edit_outlined),
+              label: const Text('New chat'),
+            )
+          : null,
+      body: !store.auth.hasAccount
+          ? const NeedsAccount(what: 'chats')
+          : ListenableBuilder(
+              listenable: store.social,
+              builder: (context, _) {
+                final social = store.social;
+                if (social.conversations.isEmpty) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(32),
+                      child: Text(
+                        social.loaded ? 'No chats yet. Start one with a friend, or send them a post.' : 'Loading…',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: scheme.onSurfaceVariant),
+                      ),
+                    ),
+                  );
+                }
+                return RefreshIndicator(
+                  onRefresh: () => social.refreshConversations(),
+                  child: ListView.builder(
+                    padding: const EdgeInsets.only(bottom: 96),
+                    itemCount: social.conversations.length,
+                    itemBuilder: (context, i) {
+                      final c = social.conversations[i];
+                      final bold = c.unread > 0;
+                      return ListTile(
+                        leading: AvatarStack(people: c.others(social.me), size: 48),
+                        title: Text(
+                          c.titleFor(social.me),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontWeight: bold ? FontWeight.w800 : FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          preview(c.lastMessage, social.me),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: bold ? scheme.onSurface : scheme.onSurfaceVariant),
+                        ),
+                        trailing: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text(
+                              _time(c.lastMessage?.createdAt ?? c.updatedAt),
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            if (bold) ...[const SizedBox(height: 4), Badge(label: Text('${c.unread}'))],
+                          ],
+                        ),
+                        onTap: () => openConversation(context, store, c.id),
+                      );
+                    },
+                  ),
+                );
+              },
+            ),
+    );
+  }
+}
+
+class ConversationScreen extends StatefulWidget {
+  const ConversationScreen({super.key, required this.store, required this.conversationId});
+  final Store store;
+  final String conversationId;
+
+  @override
+  State<ConversationScreen> createState() => _ConversationScreenState();
+}
+
+class _ConversationScreenState extends State<ConversationScreen> {
+  Store get store => widget.store;
+  Social get social => store.social;
+  String get id => widget.conversationId;
+
+  final _text = TextEditingController();
+  final _scroll = ScrollController();
+  StreamSubscription<SocialEvent>? _events;
+
+  /// Oldest first.
+  List<Message> _messages = [];
+  bool _loading = true;
+  bool _more = false;
+  bool _loadingOlder = false;
+  String? _error;
+
+  Conversation? get _conversation => social.conversations.where((c) => c.id == id).firstOrNull;
+
+  @override
+  void initState() {
+    super.initState();
+    _events = social.events.listen(_onEvent);
+    _scroll.addListener(() {
+      // The list is reversed: the far end is the top.
+      if (_scroll.position.pixels > _scroll.position.maxScrollExtent - 300) unawaited(_older());
+    });
+    unawaited(_load());
+    _text.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _events?.cancel();
+    _text.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final (list, more) = await social.messages(id);
+      if (!mounted) return;
+      setState(() {
+        _messages = _merge(_messages, list);
+        _more = more;
+        _loading = false;
+        _error = null;
+      });
+      _markRead();
+      if (_conversation == null) unawaited(social.refreshConversations().catchError((_) {}));
+    } catch (e) {
+      if (mounted)
+        setState(() {
+          _loading = false;
+          _error = e.toString();
+        });
+    }
+  }
+
+  Future<void> _older() async {
+    if (!_more || _loadingOlder || _messages.isEmpty) return;
+    _loadingOlder = true;
+    try {
+      final first = _messages.firstWhere((m) => m.pending == null, orElse: () => _messages.first);
+      final (list, more) = await social.messages(id, before: first.id);
+      if (mounted)
+        setState(() {
+          _messages = _merge(_messages, list);
+          _more = more;
+        });
+    } catch (_) {
+    } finally {
+      _loadingOlder = false;
+    }
+  }
+
+  /// Catches up after the live connection was down.
+  Future<void> _catchUp() async {
+    final last = _messages.lastWhere(
+      (m) => m.pending == null,
+      orElse: () => _messages.isEmpty
+          ? Message.fromJson(const {'id': 0, 'conversationId': '', 'kind': 'text', 'createdAt': '1970-01-01T00:00:00Z'})
+          : _messages.last,
+    );
+    if (last.id == 0) return _load();
+    try {
+      final (list, _) = await social.messages(id, after: last.id);
+      if (mounted && list.isNotEmpty) {
+        setState(() => _messages = _merge(_messages, list));
+        _markRead();
+      }
+    } catch (_) {}
+  }
+
+  List<Message> _merge(List<Message> current, List<Message> incoming) {
+    final out = [...current];
+    for (final m in incoming) {
+      final i = out.indexWhere(
+        (x) =>
+            (m.clientId != null && x.clientId == m.clientId) ||
+            (x.pending == null && m.pending == null && x.id == m.id),
+      );
+      if (i >= 0) {
+        out[i] = m;
+      } else {
+        out.add(m);
+      }
+    }
+    out.sort((a, b) {
+      // Pending messages stay at the bottom until the server numbers them.
+      if ((a.pending == null) != (b.pending == null)) return a.pending == null ? -1 : 1;
+      return a.pending == null ? a.id.compareTo(b.id) : a.createdAt.compareTo(b.createdAt);
+    });
+    return out;
+  }
+
+  void _onEvent(SocialEvent e) {
+    if (e.type == 'hello') {
+      unawaited(_catchUp());
+    } else if (e.type == 'message') {
+      final m = Message.fromJson(e.data['message'] as Map<String, dynamic>);
+      if (m.conversationId != id) return;
+      setState(() => _messages = _merge(_messages, [m]));
+      _markRead();
+    } else if (e.type == 'conversation' && e.data['conversationId'] == id) {
+      if (e.data['removed'] == true && mounted) {
+        toast(context, 'You are no longer in this chat');
+        Navigator.of(context).maybePop();
+      }
+    }
+  }
+
+  void _markRead() {
+    final last = _messages.lastWhere(
+      (m) => m.pending == null && m.id > 0,
+      orElse: () =>
+          Message.fromJson(const {'id': 0, 'conversationId': '', 'kind': 'text', 'createdAt': '1970-01-01T00:00:00Z'}),
+    );
+    if (last.id > 0) unawaited(social.markRead(id, last.id));
+  }
+
+  Future<void> _send({String? text, Map<String, Object?>? attachment, Message? retry}) async {
+    final clientId = retry?.clientId ?? newClientId();
+    final me = Person(id: social.me, name: store.auth.user?.name ?? '', username: store.auth.user?.username);
+    final local = Message(
+      id: retry?.id ?? -DateTime.now().microsecondsSinceEpoch,
+      conversationId: id,
+      sender: me,
+      kind: retry?.kind ?? (attachment == null ? 'text' : attachment['type'] as String),
+      text: retry?.text ?? text ?? '',
+      attachment: retry?.attachment ?? (attachment == null ? null : Attachment(Map<String, dynamic>.from(attachment))),
+      clientId: clientId,
+      createdAt: retry?.createdAt ?? DateTime.now(),
+      deleted: false,
+      pending: 'sending',
+    );
+    setState(() => _messages = _merge(_messages, [local]));
+    try {
+      final sent = await social.send(
+        id,
+        text: local.text.isEmpty ? null : local.text,
+        attachment: local.attachment?.json,
+        clientId: clientId,
+      );
+      if (mounted) setState(() => _messages = _merge(_messages, [sent]));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _messages = _merge(_messages, [local.copyWith(pending: 'failed')]));
+      toast(context, e.toString());
+    }
+  }
+
+  void _sendText() {
+    final t = _text.text.trim();
+    if (t.isEmpty) return;
+    _text.clear();
+    unawaited(_send(text: t));
+  }
+
+  Future<void> _attach() async {
+    final what = await chooseOption<String>(
+      context,
+      title: 'Send from your library',
+      options: const [
+        Option('post', Icons.play_circle_outline_rounded, 'A post', 'Pick one of your saves'),
+        Option('folder', Icons.folder_outlined, 'A folder', 'Friends who can see it open it here'),
+      ],
+    );
+    if (what == null || !mounted) return;
+    if (what == 'folder') {
+      final f = await _pickFolder();
+      if (f == null || !mounted) return;
+      await _send(
+        attachment: {
+          'type': 'folder',
+          'ownerId': social.me,
+          'folderId': f.id,
+          'name': f.name,
+          'emoji': f.emoji,
+          'color': f.color,
+        },
+      );
+    } else {
+      final p = await _pickPost();
+      if (p != null && mounted) await _send(attachment: postAttachment(p));
+    }
+  }
+
+  Future<Folder?> _pickFolder() => showModalBottomSheet<Folder>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (sheet) => ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheet).height * 0.7),
+      child: ListView(
+        shrinkWrap: true,
+        children: [
+          const SheetHeader(title: 'Send a folder', subtitle: 'Only friends you share it with can open it.'),
+          for (final f in store.folders)
+            if (f.count > 0)
+              ListTile(
+                leading: FolderAvatar(emoji: f.emoji, color: f.color, size: 40),
+                title: Text(f.name),
+                trailing: Text('${f.count}'),
+                onTap: () => Navigator.pop(sheet, f),
+              ),
+        ],
+      ),
+    ),
+  );
+
+  Future<Post?> _pickPost() async {
+    final posts = await store.repo.posts(limit: 200);
+    if (!mounted) return null;
+    return showModalBottomSheet<Post>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheet) => _PostPicker(posts: posts),
+    );
+  }
+
+  Future<void> _menu(String v) async {
+    final c = _conversation;
+    if (c == null) return;
+    switch (v) {
+      case 'members':
+        await showModalBottomSheet<void>(
+          context: context,
+          isScrollControlled: true,
+          showDragHandle: true,
+          builder: (_) => _MembersSheet(store: store, conversationId: id),
+        );
+      case 'rename':
+        final t = await promptText(context, title: 'Rename group', initial: c.title, confirmLabel: 'Rename');
+        if (t != null && mounted)
+          await guarded(context, () => social.manage('rename', {'conversationId': id, 'title': t.trim()}));
+      case 'leave':
+        final ok = await confirm(
+          context,
+          title: 'Leave "${c.titleFor(social.me)}"?',
+          message: 'You stop getting its messages. Someone in the group can add you back.',
+          confirmLabel: 'Leave',
+          destructive: true,
+        );
+        if (!ok || !mounted) return;
+        final done = await guarded(context, () => social.manage('leave', {'conversationId': id}));
+        if (mounted && (done != null || _conversation == null)) Navigator.of(context).pop();
+    }
+  }
+
+  Future<void> _messageActions(Message m) async {
+    final mine = m.sender?.id == social.me;
+    if (m.pending == 'failed') {
+      final retry = await confirm(context, title: 'Not sent', message: 'Try sending it again?', confirmLabel: 'Retry');
+      if (retry) {
+        await _send(retry: m);
+      } else if (mounted) {
+        setState(() => _messages = _messages.where((x) => x.clientId != m.clientId).toList());
+      }
+      return;
+    }
+    if (!mine || m.deleted || m.pending != null || m.kind == 'system') return;
+    final ok = await confirm(
+      context,
+      title: 'Delete this message?',
+      message: 'It is removed for everyone in the chat.',
+      confirmLabel: 'Delete',
+      destructive: true,
+    );
+    if (ok && mounted) await guarded(context, () => social.deleteMessage(m.id));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ListenableBuilder(
+      listenable: social,
+      builder: (context, _) {
+        final c = _conversation;
+        final others = c?.others(social.me) ?? const <Person>[];
+        return Scaffold(
+          appBar: AppBar(
+            titleSpacing: 0,
+            title: Row(
+              children: [
+                AvatarStack(people: others, size: 36),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(c?.titleFor(social.me) ?? 'Chat', maxLines: 1, overflow: TextOverflow.ellipsis),
+                      if (c != null)
+                        Text(
+                          c.isGroup
+                              ? '${c.members.length} people'
+                              : (others.isNotEmpty && others.first.username != null ? '@${others.first.username}' : ''),
+                          style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              if (c != null && c.isGroup)
+                PopupMenuButton<String>(
+                  onSelected: _menu,
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(value: 'members', child: Text('People')),
+                    if (c.role == 'admin') const PopupMenuItem(value: 'rename', child: Text('Rename')),
+                    const PopupMenuItem(value: 'leave', child: Text('Leave group')),
+                  ],
+                ),
+            ],
+          ),
+          body: Column(
+            children: [
+              Expanded(
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _error != null && _messages.isEmpty
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(_error!),
+                            TextButton(onPressed: _load, child: const Text('Try again')),
+                          ],
+                        ),
+                      )
+                    : _list(c),
+              ),
+              if (c != null && !c.canSend)
+                SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(
+                      c.isGroup
+                          ? 'You are no longer in this group.'
+                          : 'You can message each other again once you are friends.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: scheme.onSurfaceVariant),
+                    ),
+                  ),
+                )
+              else
+                _composer(scheme),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _composer(ColorScheme scheme) => SafeArea(
+    top: false,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          IconButton(
+            tooltip: 'Send a post or folder',
+            icon: const Icon(Icons.add_circle_outline_rounded),
+            onPressed: _attach,
+          ),
+          Expanded(
+            child: TextField(
+              controller: _text,
+              minLines: 1,
+              maxLines: 5,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: InputDecoration(
+                hintText: 'Message',
+                isDense: true,
+                filled: true,
+                fillColor: scheme.surfaceContainerHigh,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              ),
+              onSubmitted: (_) => _sendText(),
+            ),
+          ),
+          const SizedBox(width: 6),
+          IconButton.filled(
+            tooltip: 'Send',
+            onPressed: _text.text.trim().isEmpty ? null : _sendText,
+            icon: const Icon(Icons.send_rounded),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _list(Conversation? c) {
+    // Newest at the bottom: a reversed list keeps the view pinned there.
+    final items = _messages.reversed.toList();
+    return ListView.builder(
+      controller: _scroll,
+      reverse: true,
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+      itemCount: items.length + 1,
+      itemBuilder: (context, i) {
+        if (i == items.length) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Center(
+              child: _more
+                  ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                  : Text(
+                      c?.isGroup == true ? 'The start of this group.' : 'The start of your chat.',
+                      style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                    ),
+            ),
+          );
+        }
+        final m = items[i];
+        final older = i + 1 < items.length ? items[i + 1] : null;
+        final newDay = older == null || _day(older.createdAt) != _day(m.createdAt);
+        final sameSender = older != null && !newDay && older.sender?.id == m.sender?.id && older.kind != 'system';
+        return Column(
+          children: [
+            if (newDay)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Text(_day(m.createdAt), style: Theme.of(context).textTheme.labelSmall),
+              ),
+            _MessageTile(
+              store: store,
+              message: m,
+              showName: c?.isGroup == true && !sameSender,
+              onLongPress: () => _messageActions(m),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _MessageTile extends StatelessWidget {
+  const _MessageTile({required this.store, required this.message, required this.showName, required this.onLongPress});
+  final Store store;
+  final Message message;
+  final bool showName;
+  final VoidCallback onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final m = message;
+    final scheme = Theme.of(context).colorScheme;
+    if (m.kind == 'system') {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Text(
+          '${m.sender?.id == store.social.me ? 'You' : personName(m.sender)} ${m.text}',
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+        ),
+      );
+    }
+    final mine = m.sender?.id == store.social.me;
+    final maxW = MediaQuery.sizeOf(context).width * 0.78;
+    Widget body;
+    if (m.deleted) {
+      body = Text(
+        'Message deleted',
+        style: TextStyle(fontStyle: FontStyle.italic, color: scheme.onSurfaceVariant),
+      );
+    } else if (m.attachment != null) {
+      body = AttachmentCard(store: store, attachment: m.attachment!, mine: mine);
+    } else {
+      body = Text(m.text, style: TextStyle(color: mine ? scheme.onPrimary : scheme.onSurface, fontSize: 15));
+    }
+    final bubble = m.attachment != null && !m.deleted
+        ? body
+        : Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            decoration: BoxDecoration(
+              color: m.deleted ? Colors.transparent : (mine ? scheme.primary : scheme.surfaceContainerHigh),
+              border: m.deleted ? Border.all(color: scheme.outlineVariant) : null,
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: body,
+          );
+    return Padding(
+      padding: EdgeInsets.only(top: showName ? 8 : 2, bottom: 2),
+      child: Row(
+        mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Flexible(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxW),
+              child: Column(
+                crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                children: [
+                  if (showName && !mine)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 12, bottom: 2),
+                      child: Text(personName(m.sender), style: Theme.of(context).textTheme.labelSmall),
+                    ),
+                  GestureDetector(
+                    onLongPress: onLongPress,
+                    onTap: m.pending == 'failed' ? onLongPress : null,
+                    child: bubble,
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2, left: 6, right: 6),
+                    child: Text(
+                      m.pending == 'sending'
+                          ? 'Sending…'
+                          : m.pending == 'failed'
+                          ? 'Not sent · tap to retry'
+                          : _time(m.createdAt),
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: m.pending == 'failed' ? scheme.error : scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A post or folder in a chat.
+class AttachmentCard extends StatelessWidget {
+  const AttachmentCard({super.key, required this.store, required this.attachment, required this.mine});
+  final Store store;
+  final Attachment attachment;
+  final bool mine;
+
+  @override
+  Widget build(BuildContext context) {
+    final a = attachment;
+    final scheme = Theme.of(context).colorScheme;
+    final card = BoxDecoration(
+      color: scheme.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: mine ? scheme.primary.withValues(alpha: 0.5) : scheme.outlineVariant),
+    );
+    if (a.type == 'folder') {
+      final ownerId = a.str('ownerId') ?? '';
+      final folderId = a.str('folderId') ?? '';
+      return Container(
+        width: 280,
+        decoration: card,
+        child: ListTile(
+          leading: FolderAvatar(
+            emoji: a.str('emoji') ?? '📁',
+            color: (a.json['color'] as num?)?.toInt() ?? 0,
+            size: 40,
+          ),
+          title: Text(a.str('name') ?? 'Folder', maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: const Text('Folder'),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => SharedFolderScreen(store: store, ownerId: ownerId, folderId: folderId),
+            ),
+          ),
+        ),
+      );
+    }
+    final url = a.str('url') ?? '';
+    final title = (a.str('title') ?? a.str('description') ?? '').trim();
+    final platform = Platform2.parse(a.str('platform'));
+    return Container(
+      width: 280,
+      decoration: card,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => openUrl(context, url),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              PostThumb(url: a.str('thumbnail'), platform: platform, size: 72),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title.isEmpty ? (a.str('author') ?? url) : title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    if (a.str('author') != null && title.isNotEmpty)
+                      Text(
+                        a.str('author')!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    const SizedBox(height: 4),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: EdgeInsets.zero),
+                        icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                        label: const Text('Save'),
+                        onPressed: () => saveCopyFlow(
+                          context,
+                          store,
+                          url: url,
+                          platform: a.str('platform'),
+                          authorName: a.str('author'),
+                          caption: a.str('title'),
+                          thumbnail: a.str('thumbnail'),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PostPicker extends StatefulWidget {
+  const _PostPicker({required this.posts});
+  final List<Post> posts;
+  @override
+  State<_PostPicker> createState() => _PostPickerState();
+}
+
+class _PostPickerState extends State<_PostPicker> {
+  String _q = '';
+  @override
+  Widget build(BuildContext context) {
+    final q = _q.toLowerCase();
+    final shown = widget.posts
+        .where((p) {
+          if (q.isEmpty) return true;
+          return [p.caption, p.aiDescription, p.author, p.authorName].any((s) => (s ?? '').toLowerCase().contains(q));
+        })
+        .take(80)
+        .toList();
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.8),
+      child: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SheetHeader(title: 'Send a post'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: TextField(
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search_rounded),
+                  hintText: 'Search your saves',
+                ),
+                onChanged: (v) => setState(() => _q = v.trim()),
+              ),
+            ),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final p in shown)
+                    ListTile(
+                      leading: PostThumb(url: p.thumbnailUrl, platform: p.platform, size: 48, radius: 10),
+                      title: Text(
+                        (p.caption ?? p.aiDescription ?? p.url).replaceAll(RegExp(r'\s+'), ' '),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: p.authorName ?? p.author == null ? null : Text(p.authorName ?? '@${p.author}'),
+                      onTap: () => Navigator.pop(context, p),
+                    ),
+                  if (shown.isEmpty) const Padding(padding: EdgeInsets.all(20), child: Text('No saves match.')),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MembersSheet extends StatelessWidget {
+  const _MembersSheet({required this.store, required this.conversationId});
+  final Store store;
+  final String conversationId;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: store.social,
+    builder: (context, _) {
+      final social = store.social;
+      final c = social.conversations.where((x) => x.id == conversationId).firstOrNull;
+      if (c == null) return const SizedBox(height: 120);
+      final admin = c.role == 'admin';
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.75),
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            SheetHeader(title: 'People · ${c.members.length}'),
+            ListTile(
+              leading: const CircleAvatar(child: Icon(Icons.person_add_alt_1_rounded)),
+              title: const Text('Add friends'),
+              onTap: () async {
+                final picked = await pickFriends(
+                  context,
+                  store,
+                  title: 'Add to ${c.titleFor(social.me)}',
+                  confirm: 'Add',
+                  exclude: {for (final m in c.members) m.id},
+                );
+                if (picked == null || picked.isEmpty || !context.mounted) return;
+                await guarded(
+                  context,
+                  () => social.manage('add', {
+                    'conversationId': c.id,
+                    'userIds': [for (final p in picked) p.id],
+                  }),
+                );
+              },
+            ),
+            for (final m in c.members)
+              ListTile(
+                leading: PersonAvatar(person: m),
+                title: Text(m.id == social.me ? '${m.displayName} (you)' : m.displayName),
+                subtitle: Text([if (m.username != null) '@${m.username}', if (m.role == 'admin') 'Admin'].join(' · ')),
+                trailing: admin && m.id != social.me
+                    ? IconButton(
+                        tooltip: 'Remove',
+                        icon: const Icon(Icons.remove_circle_outline_rounded),
+                        onPressed: () async {
+                          final ok = await confirm(
+                            context,
+                            title: 'Remove ${m.displayName}?',
+                            confirmLabel: 'Remove',
+                            destructive: true,
+                          );
+                          if (ok && context.mounted) {
+                            await guarded(
+                              context,
+                              () => social.manage('remove', {'conversationId': c.id, 'userId': m.id}),
+                            );
+                          }
+                        },
+                      )
+                    : null,
+              ),
+            const SizedBox(height: 16),
+          ],
+        ),
+      );
+    },
+  );
+}

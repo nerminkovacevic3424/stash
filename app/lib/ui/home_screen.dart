@@ -25,6 +25,10 @@ import 'theme.dart';
 import 'tidy_screen.dart';
 import 'widgets.dart';
 import 'wide_shell.dart';
+import '../services/social.dart' show inviteCodeIn;
+import 'social/chats_screen.dart';
+import 'social/friends_screen.dart';
+import 'social/shared_screens.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key, required this.store});
@@ -137,6 +141,33 @@ class HomeScreen extends StatelessWidget {
                               ],
                             ),
                           ),
+                          if (store.auth.hasAccount)
+                            ListenableBuilder(
+                              listenable: store.social,
+                              builder: (context, _) => Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  IconButton(
+                                    tooltip: 'Friends',
+                                    icon: Badge(
+                                      isLabelVisible: store.social.requests > 0,
+                                      label: Text('${store.social.requests}'),
+                                      child: const Icon(Icons.people_outline_rounded),
+                                    ),
+                                    onPressed: () => _push(context, FriendsScreen(store: store)),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Chats',
+                                    icon: Badge(
+                                      isLabelVisible: store.social.unread > 0,
+                                      label: Text('${store.social.unread}'),
+                                      child: const Icon(Icons.chat_bubble_outline_rounded),
+                                    ),
+                                    onPressed: () => _push(context, ChatsScreen(store: store)),
+                                  ),
+                                ],
+                              ),
+                            ),
                           PopupMenuButton<String>(
                             tooltip: 'More',
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -266,6 +297,7 @@ class HomeScreen extends StatelessWidget {
                         ),
                       ),
                     ],
+                    SliverToBoxAdapter(child: SharedWithMeStrip(store: store)),
                     SliverToBoxAdapter(
                       child: _SectionHeader(
                         'Folders',
@@ -324,6 +356,12 @@ Future<void> addLinkFlow(BuildContext context, Store store) async {
     keyboardType: TextInputType.url,
   );
   if (text == null || !context.mounted) return;
+  // A friend's invite link: ask to be friends instead of saving it.
+  final invite = inviteCodeIn(text);
+  if (invite != null && store.auth.hasAccount) {
+    await acceptInvite(context, store, invite);
+    return;
+  }
   if (extractUrl(text) == null) {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('That does not look like a link')));
     return;

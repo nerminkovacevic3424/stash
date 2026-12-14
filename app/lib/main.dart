@@ -68,6 +68,7 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     store.auth.addListener(_onAuthChanged);
+    store.startSocial();
     _wakeAndWork();
     _connectivity = Connectivity().onConnectivityChanged.listen((results) {
       if (results.any((r) => r != ConnectivityResult.none)) unawaited(store.background());
@@ -132,6 +133,10 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       unawaited(store.reload().then((_) => _wakeAndWork()));
       unawaited(store.auth.refresh());
+      // Live updates only while the app is open; catch up on return.
+      store.startSocial();
+    } else if (state == AppLifecycleState.paused) {
+      store.social.disconnect();
     }
   }
 
