@@ -29,7 +29,7 @@ jobs:
       - run: flutter test
       - name: Build release APK
         env:
-          STASH_BACKEND_URL: ${{ vars.STASH_BACKEND_URL || 'https://swoopsy.space' }}
+          STASH_BACKEND_URL: ${{ vars.STASH_BACKEND_URL || 'https://api.swoopsy.space' }}
           STASH_APP_KEY: ${{ secrets.STASH_APP_KEY }}
         run: |
           flutter build apk --release \
