@@ -1,0 +1,50 @@
+name: iOS IPA (unsigned)
+
+# Builds an unsigned .ipa for sideloading with a free Apple ID (Personal Team).
+# A free Apple ID can't sign in CI, so sign and install it from your Mac with a
+# sideloading tool such as Sideloadly or AltStore, which re-signs it with your
+# Apple ID. Push notifications need a paid account, so Firebase is left out.
+
+on:
+  push:
+    branches: [main]
+    paths: ['app/**', '.github/workflows/ios-ipa.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      # The Firebase iOS SDK this app uses needs a recent Xcode (Swift tools 6.2+).
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Build unsigned iOS app
+        env:
+          STASH_BACKEND_URL: ${{ vars.STASH_BACKEND_URL || 'https://api.swoopsy.space' }}
+          STASH_APP_KEY: ${{ secrets.STASH_APP_KEY }}
+        run: |
+          flutter build ios --release --no-codesign \
+            --dart-define=STASH_BACKEND_URL="$STASH_BACKEND_URL" \
+            --dart-define=STASH_APP_KEY="$STASH_APP_KEY"
+      - name: Package as .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qry swoopsy-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: swoopsy-ios-unsigned
+          path: app/swoopsy-unsigned.ipa
