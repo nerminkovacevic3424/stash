@@ -258,6 +258,28 @@ export class Chat {
     );
   }
 
+  /**
+   * "Someone is writing": tells the other members' open apps, nothing is
+   * stored. Clients send it every few seconds while typing and hide the
+   * bubble if it stops coming.
+   */
+  async typing(user, { conversationId }) {
+    const id = convId(conversationId);
+    await this.#membership(user.id, id);
+    const { rows } = await this.db.query(
+      `select cm.user_id from conversation_members cm
+       where cm.conversation_id = $1 and cm.user_id != $2
+         and not exists (select 1 from blocks b where (b.user_id = cm.user_id and b.blocked_id = $2) or (b.user_id = $2 and b.blocked_id = cm.user_id))`,
+      [id, user.id],
+    );
+    this.hub.send(
+      rows.map((r) => r.user_id),
+      'typing',
+      { conversationId: id, user: { id: user.id, name: user.name ?? null, username: user.username ?? null } },
+    );
+    return { ok: true };
+  }
+
   async read(user, { conversationId, messageId }) {
     const id = convId(conversationId);
     await this.#membership(user.id, id);

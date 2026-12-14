@@ -281,6 +281,7 @@ function accountRoutes(accounts, sync, { social, sharing, chat, push }) {
     'POST /v1/chat/messages': { social: true, run: (b, { user }) => chat.messages(user, b) },
     'POST /v1/chat/send': { social: true, run: (b, { user }) => chat.send(user, b) },
     'POST /v1/chat/read': { social: true, run: (b, { user }) => chat.read(user, b) },
+    'POST /v1/chat/typing': { social: true, run: (b, { user }) => chat.typing(user, b) },
     'POST /v1/chat/delete': { social: true, run: (b, { user }) => chat.deleteMessage(user, b) },
     'POST /v1/chat/rename': { social: true, run: (b, { user }) => chat.rename(user, b) },
     'POST /v1/chat/add': { social: true, run: (b, { user }) => chat.addMembers(user, b) },

@@ -289,6 +289,13 @@ test('one-to-one chat', { skip }, async () => {
   const ev = await live.waitFor('message');
   assert.equal(ev.data.message.id, sent.message.id);
 
+  // Typing: the other side sees who is writing; nothing is stored.
+  await ok('/v1/chat/typing', { token: ana.token, body: { conversationId: conversation.id } });
+  const typing = await live.waitFor('typing');
+  assert.equal(typing.data.conversationId, conversation.id);
+  assert.equal(typing.data.user.id, ana.id);
+  assert.equal((await call('/v1/chat/typing', { token: cid.token, body: { conversationId: conversation.id } })).status, 404);
+
   // A retry with the same clientId is the same message.
   const retry = await ok('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: 'hi Ben', clientId: 'c1' } });
   assert.equal(retry.message.id, sent.message.id);
