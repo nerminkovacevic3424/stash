@@ -63,9 +63,10 @@ A phone can only reach the backend if it runs somewhere public. The repo is set 
 With Railway:
 
 1. At <https://railway.com/new> choose **Deploy from GitHub repo** and pick this repository. Railway reads `railway.json` and builds the root `Dockerfile`.
-2. In the service's **Variables** tab add `ANTHROPIC_API_KEY` (and `META_APP_TOKEN`, `APP_KEY` if you use them). For cloud sync also add `SUPABASE_URL`, `SUPABASE_ANON_KEY` and, if `APP_KEY` is set, `STASH_APP_KEY` with the same value: the build bakes these into the web app.
-3. In **Settings → Networking** click **Generate Domain** to get the public `https://….up.railway.app` address. Opening it shows the web app.
-4. For the APK: in GitHub, **Settings → Secrets and variables → Actions → Variables**, set `STASH_BACKEND_URL` to that address. The next APK build uses it. On an existing install: **⋮ → Settings → Server**, paste the URL and tap **Save and test**.
+2. Add a database: in the project click **Create → Database → PostgreSQL**.
+3. In the Swoopsy service's **Variables** tab add `DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (accounts and sync), `RESEND_API_KEY` and `MAIL_FROM` (confirmation and reset emails, see [Accounts and sync](#4-accounts-and-sync)), `ANTHROPIC_API_KEY`, and `META_APP_TOKEN`, `APP_KEY` if you use them. If `APP_KEY` is set, also add `STASH_APP_KEY` with the same value: the build bakes it into the web app.
+4. In **Settings → Networking** click **Generate Domain** to get the public `https://….up.railway.app` address. Opening it shows the web app.
+5. For the APK: in GitHub, **Settings → Secrets and variables → Actions → Variables**, set `STASH_BACKEND_URL` to that address. The next APK build uses it. On an existing install: **⋮ → Settings → Server**, paste the URL and tap **Save and test**.
 
 Every push to `main` redeploys. The first build takes a few minutes because it compiles the web app; the "Server image" workflow runs the same build on each pull request.
 
