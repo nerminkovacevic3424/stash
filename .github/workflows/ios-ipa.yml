@@ -36,6 +36,9 @@ jobs:
           STASH_BACKEND_URL: ${{ vars.STASH_BACKEND_URL || 'https://api.swoopsy.space' }}
           STASH_APP_KEY: ${{ secrets.STASH_APP_KEY }}
         run: |
+          # The share extension reads its server from its own Info.plist.
+          plutil -replace StashBackendURL -string "$STASH_BACKEND_URL" ios/StashShare/Info.plist
+          plutil -replace StashAppKey -string "$STASH_APP_KEY" ios/StashShare/Info.plist
           flutter build ios --release --no-codesign \
             --dart-define=STASH_BACKEND_URL="$STASH_BACKEND_URL" \
             --dart-define=STASH_APP_KEY="$STASH_APP_KEY"

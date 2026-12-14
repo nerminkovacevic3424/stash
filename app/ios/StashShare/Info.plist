@@ -10,7 +10,7 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<!-- Backend the extension calls for previews and suggestions. Use your deployed https URL. -->
 	<key>StashBackendURL</key>
-	<string>http://127.0.0.1:8787</string>
+	<string>https://api.swoopsy.space</string>
 	<!-- Optional: same value as APP_KEY on the backend. -->
 	<key>StashAppKey</key>
 	<string></string>
