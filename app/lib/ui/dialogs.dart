@@ -63,11 +63,14 @@ class _Shell extends StatelessWidget {
               if (body != null) ...[const SizedBox(height: 16), body!],
               const SizedBox(height: 24),
               // Buttons on the right, as on the website.
-              Wrap(
-                alignment: WrapAlignment.end,
-                spacing: 8,
-                runSpacing: 8,
-                children: actions,
+              Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: actions,
+                ),
               ),
             ],
           ),
