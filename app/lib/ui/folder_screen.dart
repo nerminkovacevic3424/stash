@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../data/store.dart';
 import '../models.dart';
-import 'dialogs.dart';
 import 'folder_sheets.dart';
 import 'post_card.dart';
+import 'undo.dart';
 import 'widgets.dart';
 
 /// A grid of saved posts: one folder, or (with no [folderId]) every post,
@@ -31,8 +31,47 @@ class FolderScreen extends StatefulWidget {
   State<FolderScreen> createState() => _FolderScreenState();
 }
 
+/// How a folder's posts are ordered. Remembered across visits.
+enum PostSort {
+  newest('Newest first'),
+  oldest('Oldest first'),
+  toWatch('Not watched first'),
+  favorites('Favorites first'),
+  source('By app');
+
+  const PostSort(this.label);
+  final String label;
+}
+
+const _sortKey = 'post_sort';
+const _viewKey = 'post_view';
+
+List<Post> sortPosts(List<Post> posts, PostSort sort) {
+  // Posts arrive newest first; a stable sort keeps that as the tie-breaker.
+  final list = [...posts];
+  int byNewest(Post a, Post b) => b.createdAt.compareTo(a.createdAt);
+  switch (sort) {
+    case PostSort.newest:
+      break;
+    case PostSort.oldest:
+      list.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    case PostSort.toWatch:
+      list.sort((a, b) => a.watched == b.watched ? byNewest(a, b) : (a.watched ? 1 : -1));
+    case PostSort.favorites:
+      list.sort((a, b) => a.favorite == b.favorite ? byNewest(a, b) : (a.favorite ? -1 : 1));
+    case PostSort.source:
+      list.sort((a, b) {
+        final c = a.platform.label.compareTo(b.platform.label);
+        return c != 0 ? c : byNewest(a, b);
+      });
+  }
+  return list;
+}
+
 class _FolderScreenState extends State<FolderScreen> {
   List<Post>? _posts;
+  PostSort _sort = PostSort.newest;
+  bool _asList = false;
   List<Platform2> _platforms = const [];
   Platform2? _platform;
   final _selected = <String>{};
@@ -46,7 +85,28 @@ class _FolderScreenState extends State<FolderScreen> {
   void initState() {
     super.initState();
     store.addListener(_load);
+    _loadPrefs();
     _load();
+  }
+
+  Future<void> _loadPrefs() async {
+    final sort = await store.repo.kv(_sortKey);
+    final view = await store.repo.kv(_viewKey);
+    if (!mounted) return;
+    setState(() {
+      _sort = PostSort.values.firstWhere((s) => s.name == sort, orElse: () => PostSort.newest);
+      _asList = view == 'list';
+    });
+  }
+
+  void _setSort(PostSort sort) {
+    setState(() => _sort = sort);
+    store.repo.setKv(_sortKey, sort.name);
+  }
+
+  void _toggleView() {
+    setState(() => _asList = !_asList);
+    store.repo.setKv(_viewKey, _asList ? 'list' : 'grid');
   }
 
   @override
@@ -94,23 +154,20 @@ class _FolderScreenState extends State<FolderScreen> {
   }
 
   Future<void> _moveSelected() async {
-    final n = _selected.length;
     final target = await pickFolder(context, store);
-    if (target == null) return;
-    await _bulk((ids) => store.repo.movePosts(ids, target.id), 'Moved $n to ${target.name}');
+    if (target == null || !mounted) return;
+    final moving = [
+      for (final p in _posts ?? const <Post>[])
+        if (_selected.contains(p.id)) p,
+    ];
+    setState(_selected.clear);
+    await moveWithUndo(context, store, moving, target);
   }
 
   Future<void> _deleteSelected() async {
-    final n = _selected.length;
-    final ok = await confirm(
-      context,
-      icon: Icons.delete_outline_rounded,
-      title: 'Delete $n saved ${n == 1 ? 'post' : 'posts'}?',
-      message: 'They are removed from Stash only. The original posts are not affected.',
-      confirmLabel: 'Delete',
-      destructive: true,
-    );
-    if (ok == true) await _bulk(store.repo.deletePosts, 'Deleted $n');
+    final ids = _selected.toList();
+    setState(_selected.clear);
+    await deleteWithUndo(context, store, ids);
   }
 
   @override
@@ -125,7 +182,7 @@ class _FolderScreenState extends State<FolderScreen> {
         body: const Center(child: Text('This folder no longer exists')),
       );
     }
-    final posts = _posts;
+    final posts = _posts == null ? null : sortPosts(_posts!, _sort);
     final count = folder?.count ?? posts?.length ?? 0;
     final (String title, IconData icon) = widget.tag != null
         ? ('#${widget.tag}', Icons.tag_rounded)
@@ -201,6 +258,21 @@ class _FolderScreenState extends State<FolderScreen> {
               ],
             ),
             actions: [
+              PopupMenuButton<PostSort>(
+                tooltip: 'Sort',
+                icon: const Icon(Icons.sort_rounded),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                onSelected: _setSort,
+                itemBuilder: (_) => [
+                  for (final s in PostSort.values)
+                    CheckedPopupMenuItem(value: s, checked: s == _sort, child: Text(s.label)),
+                ],
+              ),
+              IconButton(
+                tooltip: _asList ? 'Show as grid' : 'Show as list',
+                icon: Icon(_asList ? Icons.grid_view_rounded : Icons.view_agenda_outlined),
+                onPressed: _toggleView,
+              ),
               if (folder != null)
                 PopupMenuButton<String>(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -260,6 +332,12 @@ class _FolderScreenState extends State<FolderScreen> {
                           style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                         ),
                       ),
+                    )
+                  : _asList && !_selecting
+                  ? ListView.builder(
+                      padding: EdgeInsets.only(bottom: 24 + MediaQuery.paddingOf(context).bottom),
+                      itemCount: posts.length,
+                      itemBuilder: (_, i) => PostCard(key: ValueKey(posts[i].id), store: store, post: posts[i]),
                     )
                   : LayoutBuilder(
                       builder: (context, box) {

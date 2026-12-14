@@ -468,6 +468,9 @@ class Repo {
 
   Future<void> deletePosts(Iterable<String> ids) => _setFlag(ids, {'deleted': 1});
 
+  /// Brings back posts removed with [deletePosts] or [deletePost] (Undo).
+  Future<void> restorePosts(Iterable<String> ids) => _setFlag(ids, {'deleted': 0});
+
   /// Null clears the reminder.
   Future<void> setReminder(String id, DateTime? when) => _setFlag([id], {'remind_at': when?.millisecondsSinceEpoch});
 

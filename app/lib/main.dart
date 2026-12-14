@@ -15,6 +15,7 @@ import 'ui/home_screen.dart';
 import 'ui/onboarding_screen.dart';
 import 'ui/post_details.dart';
 import 'ui/theme.dart';
+import 'ui/wide_shell.dart';
 
 const _onboardedKey = 'onboarded';
 const _askedNotificationsKey = 'asked_notifications';
@@ -136,16 +137,23 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
     title: 'Stash',
     debugShowCheckedModeBanner: false,
     navigatorKey: _navigator,
-    // The layout is phone-shaped; on a wide browser window keep it to a
-    // readable column instead of stretching edge to edge.
-    builder: (context, child) => kIsWeb
-        ? ColoredBox(
-            color: Theme.of(context).colorScheme.surfaceContainerLow,
-            child: Center(
-              child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1100), child: child),
-            ),
-          )
-        : child!,
+    // Wide windows (desktop browsers, tablets in landscape) get a sidebar
+    // with the folders. Sign-in and the walkthrough stay a readable column.
+    builder: (context, child) => LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxWidth >= wideLayoutWidth && !_onboarding && store.auth.signedIn) {
+          return WideShell(store: store, navigator: _navigator, child: child!);
+        }
+        return kIsWeb
+            ? ColoredBox(
+                color: Theme.of(context).colorScheme.surfaceContainerLow,
+                child: Center(
+                  child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1100), child: child),
+                ),
+              )
+            : child!;
+      },
+    ),
     theme: buildTheme(Brightness.light),
     darkTheme: buildTheme(Brightness.dark),
     home: _onboarding

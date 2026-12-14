@@ -13,12 +13,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:stash/data/repo.dart';
+import 'package:stash/data/samples.dart';
 import 'package:stash/data/store.dart';
 import 'package:stash/models.dart';
 import 'package:stash/services/api.dart';
 import 'package:stash/services/reminders.dart';
 import 'package:stash/share/share_sheet.dart';
 import 'package:stash/ui/account_screen.dart';
+import 'package:stash/ui/backup_screen.dart';
 import 'package:stash/ui/auth_screens.dart';
 import 'package:stash/ui/dialogs.dart';
 import 'package:stash/ui/folder_screen.dart';
@@ -29,6 +31,8 @@ import 'package:stash/ui/tidy_screen.dart';
 import 'package:stash/ui/search_screen.dart';
 import 'package:stash/ui/theme.dart';
 import 'package:stash/ui/widgets.dart';
+import 'package:stash/ui/wide_shell.dart';
+import 'package:stash/ui/post_card.dart';
 
 class _Painted extends ImageProvider<_Painted> {
   const _Painted(this.image);
@@ -140,16 +144,30 @@ class _FakeApi extends Api {
 }
 
 Future<void> _loadFonts() async {
-  final dir = '${Platform.environment['USERPROFILE']}/flutter/bin/cache/artifacts/material_fonts';
-  Future<ByteData> bytes(String path) async => ByteData.view((await File(path).readAsBytes()).buffer);
+  // The Flutter SDK's fonts sit next to the test runner
+  // (bin/cache/artifacts/engine/<platform>/flutter_tester). File names are
+  // capitalised on Linux and macOS.
+  final dir = '${File(Platform.resolvedExecutable).parent.parent.parent.path}/material_fonts';
+  Future<ByteData> bytes(String name) async {
+    final file = Directory(dir)
+        .listSync()
+        .whereType<File>()
+        .firstWhere((f) => f.uri.pathSegments.last.toLowerCase() == name);
+    return ByteData.view((await file.readAsBytes()).buffer);
+  }
+
   final roboto = FontLoader('Roboto');
   for (final w in ['regular', 'medium', 'bold', 'black']) {
-    roboto.addFont(bytes('$dir/roboto-$w.ttf'));
+    roboto.addFont(bytes('roboto-$w.ttf'));
   }
   await roboto.load();
-  await (FontLoader('MaterialIcons')..addFont(bytes('$dir/materialicons-regular.otf'))).load();
-  final emoji = File('C:/Windows/Fonts/seguiemj.ttf');
-  if (emoji.existsSync()) await (FontLoader('Emoji')..addFont(bytes(emoji.path))).load();
+  await (FontLoader('MaterialIcons')..addFont(bytes('materialicons-regular.otf'))).load();
+  for (final path in ['C:/Windows/Fonts/seguiemj.ttf', '/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf']) {
+    final emoji = File(path);
+    if (!emoji.existsSync()) continue;
+    await (FontLoader('Emoji')..addFont(Future.value(ByteData.view(emoji.readAsBytesSync().buffer)))).load();
+    break;
+  }
 }
 
 const _posts = [
@@ -266,8 +284,10 @@ void main() {
     Future<Widget> Function(Repo repo, Store store) build, {
     Brightness brightness = Brightness.light,
     Future<void> Function()? after,
+    Size size = const Size(390, 844),
+    bool wide = false,
   }) async {
-    tester.view.physicalSize = const Size(390 * 2, 844 * 2);
+    tester.view.physicalSize = size * 2;
     tester.view.devicePixelRatio = 2;
     tester.view.padding = const FakeViewPadding(top: 94, bottom: 68);
     addTearDown(tester.view.reset);
@@ -284,7 +304,16 @@ void main() {
 
     debugDisableShadows = false;
     final theme = buildTheme(brightness, fontFamily: 'Roboto', fontFamilyFallback: const ['Emoji']);
-    await tester.pumpWidget(MaterialApp(debugShowCheckedModeBanner: false, theme: theme, home: child));
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: theme,
+        navigatorKey: navigator,
+        builder: wide ? (_, page) => WideShell(store: store, navigator: navigator, child: page!) : null,
+        home: child,
+      ),
+    );
     // Let real database futures and timers settle, then draw.
     for (var i = 0; i < 6; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
@@ -331,6 +360,87 @@ void main() {
   }
 
   testWidgets('home', (t) => shot(t, 'home_light', (_, store) async => HomeScreen(store: store)));
+
+  testWidgets(
+    'home wide',
+    (t) => shot(t, 'home_wide', (_, store) async => HomeScreen(store: store), size: const Size(1280, 800), wide: true),
+  );
+
+  testWidgets('folder wide', (t) async {
+    await shot(
+      t,
+      'folder_wide',
+      (_, store) async => HomeScreen(store: store),
+      size: const Size(1280, 800),
+      wide: true,
+      after: () => t.tap(find.text('Recipes').first),
+    );
+  });
+
+  testWidgets('folder as list', (t) async {
+    await shot(t, 'folder_list', (repo, store) async {
+      await repo.setKv('post_view', 'list');
+      await repo.setKv('post_sort', 'toWatch');
+      final f = store.folders.firstWhere((f) => f.name == 'Travel');
+      return FolderScreen(store: store, folderId: f.id);
+    });
+  });
+
+  testWidgets('folder sort menu', (t) async {
+    await shot(t, 'folder_sort', (repo, store) async {
+      final f = store.folders.firstWhere((f) => f.name == 'Recipes');
+      return FolderScreen(store: store, folderId: f.id);
+    }, after: () => t.tap(find.byTooltip('Sort')));
+  });
+
+  testWidgets('surprise me', (t) async {
+    await shot(
+      t,
+      'surprise',
+      (_, store) async => HomeScreen(store: store),
+      after: () => t.tap(find.text('Can\'t decide what to watch?')),
+    );
+  });
+
+  testWidgets('undo', (t) async {
+    await shot(
+      t,
+      'undo',
+      (repo, store) async {
+        final f = store.folders.firstWhere((f) => f.name == 'Recipes');
+        return FolderScreen(store: store, folderId: f.id);
+      },
+      after: () async {
+        await t.longPress(find.byType(PostTile).first);
+        await t.pump(const Duration(milliseconds: 300));
+        await t.tap(find.byTooltip('Delete'));
+      },
+    );
+  });
+
+  testWidgets('copied link offer', (t) async {
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      return switch (call.method) {
+        'Clipboard.hasStrings' => {'value': true},
+        'Clipboard.getData' => {'text': 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'},
+        _ => null,
+      };
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await shot(t, 'clipboard_offer', (_, store) async => HomeScreen(store: store));
+  });
+
+  testWidgets('home with examples', (t) async {
+    await shot(t, 'home_examples', (repo, store) async {
+      await repo.db.delete('posts');
+      await repo.db.delete('folders', where: "id != 'unsorted'");
+      await addSamples(repo);
+      await store.reload();
+      return HomeScreen(store: store);
+    });
+  });
+
+  testWidgets('backup', (t) => shot(t, 'backup', (_, store) async => BackupScreen(store: store)));
 
   testWidgets(
     'home dark',
