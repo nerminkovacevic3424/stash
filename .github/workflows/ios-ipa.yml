@@ -42,6 +42,21 @@ jobs:
           flutter build ios --release --no-codesign \
             --dart-define=STASH_BACKEND_URL="$STASH_BACKEND_URL" \
             --dart-define=STASH_APP_KEY="$STASH_APP_KEY"
+      # --no-codesign leaves the entitlements out of the app, and AltStore reads
+      # them to decide which App Groups to register. Ad-hoc sign (no certificate)
+      # with the entitlements so AltStore sets up the group the share extension
+      # and the app share. AltStore replaces this signature when it installs.
+      - name: Ad-hoc sign with entitlements
+        run: |
+          app=build/ios/iphoneos/Runner.app
+          find "$app/Frameworks" -maxdepth 1 \( -name '*.framework' -o -name '*.dylib' \) \
+            -exec codesign --force --sign - {} \;
+          codesign --force --sign - --generate-entitlement-der \
+            --entitlements ios/StashShare/StashShare.entitlements "$app/PlugIns/StashShare.appex"
+          codesign --force --sign - --generate-entitlement-der \
+            --entitlements ios/Runner/Runner.entitlements "$app"
+          codesign -d --entitlements - "$app/PlugIns/StashShare.appex"
+          codesign -d --entitlements - "$app"
       - name: Package as .ipa
         run: |
           mkdir -p Payload
