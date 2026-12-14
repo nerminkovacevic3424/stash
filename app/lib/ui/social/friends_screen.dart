@@ -241,7 +241,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                           ),
                         for (final p in _results!)
                           ListTile(
-                            leading: PersonAvatar(person: p),
+                            leading: PersonAvatar(person: p, store: widget.store),
                             title: Text(p.displayName),
                             subtitle: p.username == null ? null : Text('@${p.username}'),
                             trailing: _action(p),
@@ -260,7 +260,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                         _Header('Requests · ${social.incoming.length}'),
                         for (final p in social.incoming)
                           ListTile(
-                            leading: PersonAvatar(person: p),
+                            leading: PersonAvatar(person: p, store: widget.store),
                             title: Text(p.displayName),
                             subtitle: Text(
                               p.username == null ? 'Wants to be friends' : '@${p.username} wants to be friends',
@@ -297,7 +297,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                         ),
                       for (final p in social.friends)
                         ListTile(
-                          leading: PersonAvatar(person: p),
+                          leading: PersonAvatar(person: p, store: widget.store),
                           title: Text(p.displayName),
                           subtitle: p.username == null ? null : Text('@${p.username}'),
                           onTap: () => _message(p),
@@ -326,7 +326,7 @@ class _FriendsScreenState extends State<FriendsScreen> {
                         _Header('Waiting for them · ${social.outgoing.length}'),
                         for (final p in social.outgoing)
                           ListTile(
-                            leading: PersonAvatar(person: p),
+                            leading: PersonAvatar(person: p, store: widget.store),
                             title: Text(p.displayName),
                             subtitle: const Text('Request sent'),
                             trailing: TextButton(

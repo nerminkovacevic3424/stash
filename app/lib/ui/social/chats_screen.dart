@@ -6,6 +6,7 @@ import '../../data/store.dart';
 import '../../models.dart';
 import '../../services/social.dart';
 import '../dialogs.dart';
+import '../theme.dart';
 import '../widgets.dart';
 import 'common.dart';
 import 'friends_screen.dart';
@@ -241,11 +242,23 @@ class _ChatsScreenState extends State<ChatsScreen> {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(color: scheme.primary, fontStyle: FontStyle.italic),
                               )
-                            : Text(
-                                preview(c.lastMessage, social.me),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(color: bold ? scheme.onSurface : scheme.onSurfaceVariant),
+                            : Row(
+                                children: [
+                                  if (c.lastMessage case final last?)
+                                    if (last.sender?.id == social.me && !last.deleted && last.kind != 'system')
+                                      Padding(
+                                        padding: const EdgeInsets.only(right: 4),
+                                        child: Ticks(receipt: c.receiptOf(last)),
+                                      ),
+                                  Expanded(
+                                    child: Text(
+                                      preview(c.lastMessage, social.me),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(color: bold ? scheme.onSurface : scheme.onSurfaceVariant),
+                                    ),
+                                  ),
+                                ],
                               ),
                         trailing: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
@@ -582,7 +595,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
         return Scaffold(
           appBar: AppBar(
             titleSpacing: 0,
-            title: Row(
+            title: InkWell(
+              borderRadius: BorderRadius.circular(radiusSm),
+              onTap: c != null && !c.isGroup && others.isNotEmpty ? () => showProfile(context, store, others.first.id) : null,
+              child: Row(
               children: [
                 AvatarStack(people: others, size: 36),
                 const SizedBox(width: 10),
@@ -602,6 +618,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                   ),
                 ),
               ],
+            ),
             ),
             actions: [
               if (c != null && c.isGroup)
@@ -744,6 +761,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
             _MessageTile(
               store: store,
               message: m,
+              receipt: c?.receiptOf(m) ?? Receipt.sent,
               showName: c?.isGroup == true && !sameSender,
               onLongPress: () => _messageActions(m),
             ),
@@ -755,9 +773,16 @@ class _ConversationScreenState extends State<ConversationScreen> {
 }
 
 class _MessageTile extends StatelessWidget {
-  const _MessageTile({required this.store, required this.message, required this.showName, required this.onLongPress});
+  const _MessageTile({
+    required this.store,
+    required this.message,
+    required this.receipt,
+    required this.showName,
+    required this.onLongPress,
+  });
   final Store store;
   final Message message;
+  final Receipt receipt;
   final bool showName;
   final VoidCallback onLongPress;
 
@@ -823,15 +848,24 @@ class _MessageTile extends StatelessWidget {
                   ),
                   Padding(
                     padding: const EdgeInsets.only(top: 2, left: 6, right: 6),
-                    child: Text(
-                      m.pending == 'sending'
-                          ? 'Sending…'
-                          : m.pending == 'failed'
-                          ? 'Not sent · tap to retry'
-                          : _time(m.createdAt),
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                        color: m.pending == 'failed' ? scheme.error : scheme.onSurfaceVariant,
-                      ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          m.pending == 'sending'
+                              ? 'Sending…'
+                              : m.pending == 'failed'
+                              ? 'Not sent · tap to retry'
+                              : _time(m.createdAt),
+                          style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                            color: m.pending == 'failed' ? scheme.error : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        if (mine && m.pending == null && !m.deleted) ...[
+                          const SizedBox(width: 4),
+                          Ticks(receipt: receipt),
+                        ],
+                      ],
                     ),
                   ),
                 ],
@@ -839,6 +873,29 @@ class _MessageTile extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// One tick sent, two delivered, two in the accent color read.
+class Ticks extends StatelessWidget {
+  const Ticks({super.key, required this.receipt});
+  final Receipt receipt;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Semantics(
+      label: switch (receipt) {
+        Receipt.read => 'Read',
+        Receipt.delivered => 'Delivered',
+        Receipt.sent => 'Sent',
+      },
+      child: Icon(
+        receipt == Receipt.sent ? Icons.done_rounded : Icons.done_all_rounded,
+        size: 15,
+        color: receipt == Receipt.read ? scheme.primary : scheme.onSurfaceVariant,
       ),
     );
   }
@@ -1050,7 +1107,7 @@ class _MembersSheet extends StatelessWidget {
             ),
             for (final m in c.members)
               ListTile(
-                leading: PersonAvatar(person: m),
+                leading: PersonAvatar(person: m, store: store),
                 title: Text(m.id == social.me ? '${m.displayName} (you)' : m.displayName),
                 subtitle: Text([if (m.username != null) '@${m.username}', if (m.role == 'admin') 'Admin'].join(' · ')),
                 trailing: admin && m.id != social.me

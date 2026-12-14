@@ -16,6 +16,8 @@ class AuthUser {
     this.emailVerified = false,
     this.username,
     this.inviteCode,
+    this.bio = '',
+    this.avatar,
   });
 
   /// Someone using the app without an account.
@@ -32,6 +34,12 @@ class AuthUser {
   /// The code in your personal invite link.
   final String? inviteCode;
 
+  /// A few words about you, shown on your profile.
+  final String bio;
+
+  /// Server path of your profile photo (/v1/avatars/…), or null.
+  final String? avatar;
+
   bool get isGuest => id.isEmpty;
   String get initial {
     final s = name.isNotEmpty ? name : email;
@@ -45,6 +53,8 @@ class AuthUser {
     emailVerified: j['emailVerified'] == true,
     username: j['username'] as String?,
     inviteCode: j['inviteCode'] as String?,
+    bio: j['bio'] as String? ?? '',
+    avatar: j['avatar'] as String?,
   );
 
   Map<String, Object?> toJson() => {
@@ -54,6 +64,8 @@ class AuthUser {
     'emailVerified': emailVerified,
     'username': username,
     'inviteCode': inviteCode,
+    'bio': bio,
+    'avatar': avatar,
   };
 }
 
@@ -234,6 +246,20 @@ class Auth extends ChangeNotifier {
   Future<void> updateName(String name) async {
     if (_user?.isGuest ?? true) return;
     await _setUser(await _call('/v1/auth/profile', body: {'name': name.trim()}));
+  }
+
+  Future<void> updateBio(String bio) async {
+    if (_user?.isGuest ?? true) return;
+    await _setUser(await _call('/v1/auth/profile', body: {'bio': bio}));
+  }
+
+  /// A new profile photo: JPEG, PNG or WebP bytes, already made small.
+  Future<void> setPhoto(List<int> bytes) async {
+    await _setUser(await _call('/v1/profile/photo', body: {'image': base64Encode(bytes)}));
+  }
+
+  Future<void> removePhoto() async {
+    await _setUser(await _call('/v1/profile/photo/remove'));
   }
 
   /// Other devices are signed out; this one stays in.

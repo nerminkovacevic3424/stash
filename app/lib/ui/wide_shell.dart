@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../data/store.dart';
@@ -8,6 +9,7 @@ import 'folder_screen.dart';
 import 'folder_sheets.dart';
 import 'home_screen.dart';
 import 'logo.dart';
+import 'qr_scan_screen.dart';
 import 'search_screen.dart';
 import 'tidy_screen.dart';
 import 'social/chats_screen.dart';
@@ -193,6 +195,16 @@ class SidebarMenu extends StatelessWidget {
                     count: store.social.requests > 0 ? store.social.requests : null,
                   ),
                   item('explore', Icons.explore_outlined, 'Explore', () => ExploreScreen(store: store)),
+                  if (!kIsWeb)
+                    _SidebarItem(
+                      selected: false,
+                      leading: Icon(Icons.qr_code_scanner_rounded, size: 20, color: scheme.onSurfaceVariant),
+                      label: 'Scan QR code',
+                      onTap: () {
+                        final c = actionContext();
+                        if (c != null) Navigator.of(c).push(MaterialPageRoute<void>(builder: (_) => QrScanScreen(store: store)));
+                      },
+                    ),
                 ],
                 if (store.social.shared.isNotEmpty) ...[
                   Padding(

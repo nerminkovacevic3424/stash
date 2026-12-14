@@ -33,6 +33,8 @@ import 'package:stash/ui/theme.dart';
 import 'package:stash/ui/widgets.dart';
 import 'package:stash/ui/wide_shell.dart';
 import 'package:stash/ui/post_card.dart';
+import 'package:stash/services/social.dart' show Receipt;
+import 'package:stash/ui/social/chats_screen.dart' show Ticks;
 
 class _Painted extends ImageProvider<_Painted> {
   const _Painted(this.image);
@@ -76,6 +78,32 @@ Future<void> _paintImages() async {
 class _FakeApi extends Api {
   _FakeApi(this.folderId);
   final String folderId;
+
+  /// Account calls: signing up works (for the Settings picture); the rest is "offline".
+  @override
+  Future<Map<String, dynamic>> call(
+    String path, {
+    Map<String, Object?>? body,
+    String? token,
+    bool get = false,
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    if (path == '/v1/auth/register') {
+      return {
+        'token': 'test-token',
+        'user': {
+          'id': '00000000-0000-4000-8000-000000000001',
+          'email': body?['email'],
+          'name': body?['name'],
+          'emailVerified': true,
+          'username': 'nermin',
+          'bio': 'Recipes, travel and workouts I keep meaning to try.',
+          'avatar': null,
+        },
+      };
+    }
+    throw Unreachable();
+  }
 
   @override
   Future<bool> ping() async => true;
@@ -511,6 +539,24 @@ void main() {
     await shot(t, 'settings', (_, store) async {
       await store.auth.signUp(name: 'Nermin', email: 'nermin@example.com', password: 'secret1');
       return AccountScreen(store: store);
+    });
+  });
+
+  testWidgets('message ticks', (t) async {
+    await shot(t, 'ticks', (_, _) async {
+      Widget row(String text, Receipt r) => Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [Text(text), const SizedBox(width: 6), Ticks(receipt: r)],
+        ),
+      );
+      return Scaffold(
+        appBar: AppBar(title: const Text('Ticks')),
+        body: Column(
+          children: [row('Sent', Receipt.sent), row('Delivered', Receipt.delivered), row('Read', Receipt.read)],
+        ),
+      );
     });
   });
 

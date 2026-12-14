@@ -9,10 +9,20 @@ import 'auth.dart';
 
 /// What other people see of an account (never the email).
 class Person {
-  const Person({required this.id, required this.name, this.username, this.role, this.state});
+  const Person({required this.id, required this.name, this.username, this.role, this.state, this.avatar});
   final String id;
   final String name;
   final String? username;
+
+  /// Full address of their profile photo, or null.
+  final String? avatar;
+
+  /// The server photos are served from; set by [Social].
+  static String serverBase = '';
+  static String? photoUrl(Object? path) {
+    if (path is! String || path.isEmpty) return null;
+    return path.startsWith('http') ? path : '$serverBase$path';
+  }
 
   /// In a group chat ('admin' / 'member') or a shared folder ('viewer' / 'editor').
   final String? role;
@@ -34,10 +44,26 @@ class Person {
     username: j['username'] as String?,
     role: j['role'] as String?,
     state: j['state'] as String?,
+    avatar: photoUrl(j['avatar']),
   );
 }
 
 String personName(Person? p) => p?.displayName ?? 'Deleted account';
+
+enum Receipt { sent, delivered, read }
+
+/// Someone's profile page.
+class Profile {
+  Profile(this.person, this.json);
+  final Person person;
+  final Map<String, dynamic> json;
+  String get bio => json['bio'] as String? ?? '';
+  String get state => json['state'] as String? ?? 'none';
+  int get friends => (json['friends'] as num?)?.toInt() ?? 0;
+  List<Map<String, dynamic>> get publicFolders => [
+    for (final f in (json['publicFolders'] as List? ?? const [])) f as Map<String, dynamic>,
+  ];
+}
 
 /// A post or folder sent in a chat.
 class Attachment {
@@ -112,7 +138,20 @@ class Conversation {
     required this.members,
     required this.lastMessage,
     required this.canSend,
+    this.deliveredUpTo = 0,
+    this.readUpTo = 0,
   });
+
+  /// Your messages up to these ids reached everyone else's app / were read by everyone else.
+  final int deliveredUpTo;
+  final int readUpTo;
+
+  /// How far your message got: sent, delivered or read.
+  Receipt receiptOf(Message m) => readUpTo >= m.id
+      ? Receipt.read
+      : deliveredUpTo >= m.id
+      ? Receipt.delivered
+      : Receipt.sent;
 
   final String id;
   final String kind;
@@ -152,9 +191,18 @@ class Conversation {
         ? Message.fromJson(j['lastMessage'] as Map<String, dynamic>)
         : null,
     canSend: j['canSend'] == true,
+    deliveredUpTo: (j['deliveredUpTo'] as num?)?.toInt() ?? 0,
+    readUpTo: (j['readUpTo'] as num?)?.toInt() ?? 0,
   );
 
-  Conversation copyWith({int? unread, int? lastReadId, Message? lastMessage, DateTime? updatedAt}) => Conversation(
+  Conversation copyWith({
+    int? unread,
+    int? lastReadId,
+    Message? lastMessage,
+    DateTime? updatedAt,
+    int? deliveredUpTo,
+    int? readUpTo,
+  }) => Conversation(
     id: id,
     kind: kind,
     title: title,
@@ -165,6 +213,8 @@ class Conversation {
     members: members,
     lastMessage: lastMessage ?? this.lastMessage,
     canSend: canSend,
+    deliveredUpTo: deliveredUpTo ?? this.deliveredUpTo,
+    readUpTo: readUpTo ?? this.readUpTo,
   );
 }
 
@@ -250,7 +300,9 @@ String newClientId() {
 /// Friends, shared folders and chat for the signed-in account, plus one live
 /// connection that says when something changed (backend/lib/hub.js).
 class Social extends ChangeNotifier {
-  Social(this.api, this.auth);
+  Social(this.api, this.auth) {
+    Person.serverBase = api.baseUrl;
+  }
   final Api api;
   final Auth auth;
 
@@ -298,6 +350,7 @@ class Social extends ChangeNotifier {
   /// A server call that throws [SocialError] with a message for the screen.
   Future<Map<String, dynamic>> call(String path, {Map<String, Object?>? body, bool get = false}) async {
     final token = auth.token;
+    Person.serverBase = api.baseUrl;
     try {
       return await api.call(path, body: body, get: get, token: token);
     } on Unreachable {
@@ -444,6 +497,20 @@ class Social extends ChangeNotifier {
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     notifyListeners();
   }
+
+  /// Someone's photo, bio and public folders.
+  Future<Profile> profile(String userId) async {
+    final j = (await call('/v1/social/profile', body: {'userId': userId}))['profile'] as Map<String, dynamic>;
+    return Profile(Person.fromJson(j), j);
+  }
+
+  // ---- signing in on a computer by scanning its code ----
+
+  /// What is asking to sign in ("Chrome on Windows"). Throws if the code expired.
+  Future<String> qrScan(String id) async =>
+      (await call('/v1/auth/qr/scan', body: {'id': id}))['device'] as String? ?? 'A browser';
+  Future<void> qrApprove(String id) => call('/v1/auth/qr/approve', body: {'id': id});
+  Future<void> qrCancel(String id) => call('/v1/auth/qr/cancel', body: {'id': id});
 
   Future<Conversation> openDirect(String userId) async {
     final c = Conversation.fromJson(
@@ -704,6 +771,16 @@ class Social extends ChangeNotifier {
           );
         } else {
           unawaited(refreshConversations().catchError((_) {}));
+        }
+      case 'receipt':
+        final c = conversations.where((x) => x.id == data['conversationId']).firstOrNull;
+        if (c != null) {
+          _upsert(
+            c.copyWith(
+              readUpTo: (data['readUpTo'] as num?)?.toInt() ?? c.readUpTo,
+              deliveredUpTo: (data['deliveredUpTo'] as num?)?.toInt() ?? c.deliveredUpTo,
+            ),
+          );
         }
       case 'conversation':
       case 'read':

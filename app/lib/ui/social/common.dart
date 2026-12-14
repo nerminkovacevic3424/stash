@@ -1,3 +1,4 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -8,16 +9,48 @@ import '../../services/social.dart';
 import '../dialogs.dart';
 import '../folder_sheets.dart';
 import '../theme.dart';
+import 'chats_screen.dart';
+import 'shared_screens.dart';
 
-/// Round initial on a color picked from the person's id, so everyone keeps
-/// their color across screens.
+/// Their profile photo, or a round initial on a color picked from the
+/// person's id, so everyone keeps their color across screens. Given a
+/// [store], tapping it opens their profile.
 class PersonAvatar extends StatelessWidget {
-  const PersonAvatar({super.key, required this.person, this.size = 40});
+  const PersonAvatar({super.key, required this.person, this.size = 40, this.store});
   final Person? person;
   final double size;
+  final Store? store;
 
   @override
   Widget build(BuildContext context) {
+    final photo = person?.avatar;
+    final face = photo == null
+        ? _initial(context)
+        : ClipOval(
+            child: CachedNetworkImage(
+              imageUrl: photo,
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              placeholder: (context, _) => _initial(context),
+              errorWidget: (context, _, _) => _initial(context),
+            ),
+          );
+    final p = person;
+    final s = store;
+    if (p == null || s == null) return face;
+    return Semantics(
+      button: true,
+      label: '${p.displayName}\'s profile',
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: () => showProfile(context, s, p.id),
+        child: ExcludeSemantics(child: face),
+      ),
+    );
+  }
+
+  Widget _initial(BuildContext context) {
     final id = person?.id ?? '';
     final hue = id.codeUnits.fold<int>(0, (h, c) => (h * 31 + c) % 360).toDouble();
     final dark = Theme.of(context).brightness == Brightness.dark;
@@ -31,6 +64,161 @@ class PersonAvatar extends StatelessWidget {
       child: Text(
         person?.initial ?? '?',
         style: TextStyle(color: fg, fontWeight: FontWeight.w700, fontSize: size * 0.42),
+      ),
+    );
+  }
+}
+
+/// Your own photo, or the first letter of your name.
+class MyAvatar extends StatelessWidget {
+  const MyAvatar({super.key, required this.store, this.size = 40});
+  final Store store;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final u = store.auth.user;
+    if (u == null) return PersonAvatar(person: null, size: size);
+    return PersonAvatar(
+      person: Person(id: u.id, name: u.name.isNotEmpty ? u.name : u.email, username: u.username, avatar: Person.photoUrl(u.avatar)),
+      size: size,
+    );
+  }
+}
+
+/// Someone's photo, name, bio and public folders, in a sheet.
+Future<void> showProfile(BuildContext context, Store store, String userId) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  showDragHandle: true,
+  builder: (_) => _ProfileSheet(store: store, userId: userId),
+);
+
+class _ProfileSheet extends StatefulWidget {
+  const _ProfileSheet({required this.store, required this.userId});
+  final Store store;
+  final String userId;
+
+  @override
+  State<_ProfileSheet> createState() => _ProfileSheetState();
+}
+
+class _ProfileSheetState extends State<_ProfileSheet> {
+  Profile? _profile;
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.social.profile(widget.userId).then(
+      (p) => mounted ? setState(() => _profile = p) : null,
+      onError: (Object e) => mounted ? setState(() => _error = e.toString()) : null,
+    );
+  }
+
+  Future<void> _message() async {
+    setState(() => _busy = true);
+    final nav = Navigator.of(context);
+    try {
+      final c = await widget.store.social.openDirect(widget.userId);
+      if (!mounted) return;
+      nav.pop();
+      await openConversation(nav.context, widget.store, c.id);
+    } catch (e) {
+      if (mounted) toast(context, e.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final p = _profile;
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+        child: _error != null
+            ? Padding(padding: const EdgeInsets.all(24), child: Text(_error!, textAlign: TextAlign.center))
+            : p == null
+            ? const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator()))
+            : SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    PersonAvatar(person: p.person, size: 88),
+                    const SizedBox(height: 12),
+                    Text(p.person.displayName, style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+                    if (p.person.username != null && p.person.name.isNotEmpty)
+                      Text('@${p.person.username}', style: TextStyle(color: scheme.onSurfaceVariant)),
+                    if (p.bio.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(p.bio, textAlign: TextAlign.center, style: theme.textTheme.bodyLarge),
+                    ] else if (p.state == 'self') ...[
+                      const SizedBox(height: 8),
+                      Text('Add a bio in Settings.', style: TextStyle(color: scheme.onSurfaceVariant)),
+                    ],
+                    const SizedBox(height: 8),
+                    Text(
+                      '${p.friends} ${p.friends == 1 ? 'friend' : 'friends'}${p.state == 'friends' ? ' · You are friends' : ''}',
+                      style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                    if (p.state == 'friends') ...[
+                      const SizedBox(height: 14),
+                      FilledButton.icon(
+                        onPressed: _busy ? null : _message,
+                        icon: const Icon(Icons.chat_bubble_outline_rounded, size: 18),
+                        label: const Text('Message'),
+                      ),
+                    ],
+                    if (p.publicFolders.isNotEmpty) ...[
+                      const SizedBox(height: 18),
+                      const Divider(height: 1),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12, bottom: 4),
+                        child: Row(
+                          children: [
+                            Icon(Icons.public_rounded, size: 16, color: scheme.onSurfaceVariant),
+                            const SizedBox(width: 6),
+                            Text('Public folders', style: theme.textTheme.labelLarge?.copyWith(color: scheme.onSurfaceVariant)),
+                          ],
+                        ),
+                      ),
+                      for (final f in p.publicFolders)
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Container(
+                            width: 36,
+                            height: 36,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: folderColor((f['color'] as num?)?.toInt() ?? 0).withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(radiusSm),
+                            ),
+                            child: Text(f['emoji'] as String? ?? '📁', style: const TextStyle(fontSize: 18)),
+                          ),
+                          title: Text(f['name'] as String? ?? 'Folder'),
+                          trailing: Text('${f['count'] ?? 0}', style: TextStyle(color: scheme.onSurfaceVariant)),
+                          onTap: () {
+                            final nav = Navigator.of(context);
+                            nav.pop();
+                            nav.push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => SharedFolderScreen(
+                                  store: widget.store,
+                                  ownerId: p.person.id,
+                                  folderId: f['id'] as String,
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                    ],
+                  ],
+                ),
+              ),
       ),
     );
   }

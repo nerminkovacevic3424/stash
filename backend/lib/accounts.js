@@ -30,7 +30,7 @@ export const avatarPath = (id, v) => (v == null ? null : `/v1/avatars/${id}?v=${
 
 export const MAX_BIO = 160;
 const cleanBio = (bio) => String(bio ?? '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_BIO);
-const MAX_PHOTO = 400 * 1024;
+const MAX_PHOTO = 600 * 1024;
 
 /** The picture type from its first bytes; anything else is refused. */
 function photoType(buf) {

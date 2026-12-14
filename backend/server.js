@@ -427,7 +427,7 @@ export function createServer({ db = null, mail, push: pushOptions } = {}) {
           return send(res, 429, { error: 'Too many searches. Wait a minute and try again.', code: 'rate_limited' });
         }
       }
-      const body = req.method === 'GET' ? {} : await readJson(req, route.big ? 8 * 1024 * 1024 : route.photo ? 600 * 1024 : 64 * 1024);
+      const body = req.method === 'GET' ? {} : await readJson(req, route.big ? 8 * 1024 * 1024 : route.photo ? 1024 * 1024 : 64 * 1024);
       send(res, 200, await route.run(body, ctx));
     } catch (err) {
       if (!err.status) console.error(err);

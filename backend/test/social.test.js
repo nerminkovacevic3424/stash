@@ -377,7 +377,7 @@ test('profiles: bio and photo', { skip }, async () => {
   // A 1x1 PNG.
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
   assert.equal((await call('/v1/profile/photo', { token: ana.token, body: { image: Buffer.from('<svg/>').toString('base64') } })).status, 422);
-  assert.equal((await call('/v1/profile/photo', { token: ana.token, body: { image: Buffer.alloc(500 * 1024, 0xff).toString('base64') } })).status, 413);
+  assert.equal((await call('/v1/profile/photo', { token: ana.token, body: { image: Buffer.alloc(700 * 1024, 0xff).toString('base64') } })).status, 413);
   const withPhoto = await ok('/v1/profile/photo', { token: ana.token, body: { image: `data:image/png;base64,${png}` } });
   assert.match(withPhoto.user.avatar, new RegExp(`^/v1/avatars/${ana.id}\\?v=1$`));
   const img = await fetch(base + withPhoto.user.avatar);
