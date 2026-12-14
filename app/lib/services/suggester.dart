@@ -111,7 +111,7 @@ class Suggester {
       thumbnailUrl: thumbnailUrl,
       hashtags: hashtagsOf(caption),
       folders: await repo.folders(),
-      examples: await repo.folderExamples(),
+      context: await repo.folderContext(),
       hints: await repo.keywordHints(),
     );
   }

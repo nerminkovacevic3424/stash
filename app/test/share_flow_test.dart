@@ -51,7 +51,7 @@ class FakeApi extends Api {
     required String? thumbnailUrl,
     required List<String> hashtags,
     required List<Folder> folders,
-    required Map<String, List<String>> examples,
+    required Map<String, FolderContext> context,
     required List<Map<String, String>> hints,
     Duration timeout = const Duration(seconds: 8),
   }) async {
@@ -227,6 +227,30 @@ void main() {
     expect(await repo.counts(), (2, 2, 0));
     await repo.deletePosts(ids);
     expect(await repo.posts(), isEmpty);
+  });
+
+  test('folder context for the AI prefers descriptions and lists common tags', () async {
+    final recipes = await repo.createFolder('Recipes');
+    Future<String> add(int n, String caption, {String? description, List<String> tags = const []}) async {
+      final id = await repo.insertPost(
+        link: LinkInfo(platform: Platform2.tiktok, url: 'https://www.tiktok.com/@a/video/$n'),
+        sourceUrl: 'https://www.tiktok.com/@a/video/$n',
+        folderId: recipes.id,
+        meta: PostMeta(url: 'https://www.tiktok.com/@a/video/$n', resolved: true, caption: caption, ok: true),
+      );
+      if (description != null || tags.isNotEmpty) await repo.setAi(id, description, tags: tags);
+      return id;
+    }
+
+    await add(1, '🍝🍝🍝 #fyp', description: 'A 15-minute garlic pasta', tags: ['pasta', 'quick dinner']);
+    await add(2, 'banana bread!!', tags: ['baking', 'pasta']);
+    await add(3, 'no description here');
+
+    final ctx = (await repo.folderContext())[recipes.id]!;
+    expect(ctx.examples.first, 'A 15-minute garlic pasta'); // descriptions first
+    expect(ctx.examples, contains('banana bread!!')); // captions fill in
+    expect(ctx.tags.first, 'pasta'); // most common tag first
+    expect(ctx.toJson(recipes)['count'], 0); // the count comes from the folder row
   });
 
   test('a folder sent as text is imported as one folder', () async {

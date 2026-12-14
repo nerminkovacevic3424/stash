@@ -94,7 +94,7 @@ class Api {
     required String? thumbnailUrl,
     required List<String> hashtags,
     required List<Folder> folders,
-    required Map<String, List<String>> examples,
+    required Map<String, FolderContext> context,
     required List<Map<String, String>> hints,
     Duration timeout = const Duration(seconds: 12),
   }) async {
@@ -106,7 +106,7 @@ class Api {
       'hashtags': hashtags,
       'folders': [
         for (final f in folders)
-          if (!f.isUnsorted) {'id': f.id, 'name': f.name, 'examples': examples[f.id] ?? const <String>[]},
+          if (!f.isUnsorted) (context[f.id] ?? const FolderContext()).toJson(f),
       ],
       'hints': hints,
     }, timeout);

@@ -573,18 +573,39 @@ class Repo {
     });
   }
 
-  /// Up to three recent captions per folder, as context for the LLM.
-  Future<Map<String, List<String>>> folderExamples() async {
+  /// What each folder holds, as context for the AI: up to four recent posts
+  /// (the AI description when there is one, which reads far better than a
+  /// raw caption) and the folder's most common tags.
+  Future<Map<String, FolderContext>> folderContext() async {
     final r = await db.rawQuery('''
-      SELECT folder_id, caption FROM (
-        SELECT folder_id, caption, ROW_NUMBER() OVER (PARTITION BY folder_id ORDER BY created_at DESC) AS n
-        FROM posts WHERE deleted = 0 AND caption IS NOT NULL AND caption != '')
-      WHERE n <= 3''');
-    final out = <String, List<String>>{};
+      SELECT folder_id, text FROM (
+        SELECT folder_id, COALESCE(NULLIF(ai_description, ''), caption) AS text,
+          ROW_NUMBER() OVER (PARTITION BY folder_id ORDER BY (ai_description IS NULL OR ai_description = ''), created_at DESC) AS n
+        FROM posts WHERE deleted = 0 AND COALESCE(NULLIF(ai_description, ''), caption, '') != '')
+      WHERE n <= 4''');
+    final examples = <String, List<String>>{};
     for (final row in r) {
-      out.putIfAbsent(row['folder_id'] as String, () => []).add(row['caption'] as String);
+      examples.putIfAbsent(row['folder_id'] as String, () => []).add(row['text'] as String);
     }
-    return out;
+    final tagRows = await db.query('posts', columns: ['folder_id', 'tags'], where: 'deleted = 0 AND tags IS NOT NULL');
+    final tagCounts = <String, Map<String, int>>{};
+    for (final row in tagRows) {
+      final counts = tagCounts.putIfAbsent(row['folder_id'] as String, () => {});
+      for (final t in decodeTags(row['tags'] as String?)) {
+        counts[t] = (counts[t] ?? 0) + 1;
+      }
+    }
+    return {
+      for (final id in {...examples.keys, ...tagCounts.keys})
+        id: FolderContext(
+          examples: examples[id] ?? const [],
+          tags: [
+            for (final e
+                in ((tagCounts[id] ?? const {}).entries.toList()..sort((a, b) => b.value.compareTo(a.value))).take(8))
+              e.key,
+          ],
+        ),
+    };
   }
 
   /// The strongest learned keyword → folder pairs, as hints for the LLM.

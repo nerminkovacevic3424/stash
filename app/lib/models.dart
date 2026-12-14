@@ -240,3 +240,37 @@ class PostMove {
   final Post post;
   final Folder folder;
 }
+
+/// A clearer name for a folder whose name says little about what is inside.
+class FolderRename {
+  const FolderRename(this.folder, this.name, this.emoji, this.reason);
+  final Folder folder;
+  final String name;
+  final String emoji;
+  final String reason;
+}
+
+/// A new folder for Unsorted posts that share a topic no folder covers yet.
+class NewFolderGroup {
+  NewFolderGroup(this.name, this.emoji, this.posts, this.reason);
+  final String name;
+  final String emoji;
+  final List<Post> posts;
+  final String reason;
+}
+
+/// What a folder holds, sent to the AI so it can judge folders by their
+/// contents and not only by their names.
+class FolderContext {
+  const FolderContext({this.examples = const [], this.tags = const []});
+  final List<String> examples;
+  final List<String> tags;
+
+  Map<String, Object?> toJson(Folder f) => {
+    'id': f.id,
+    'name': f.name,
+    'count': f.count,
+    'examples': examples,
+    'tags': tags,
+  };
+}

@@ -86,12 +86,28 @@ class _FakeApi extends Api {
   Future<Map<String, dynamic>?> tidy(Map<String, Object?> library) async {
     final folders = library['folders']! as List;
     String id(String name) => (folders.firstWhere((f) => (f as Map)['name'] == name) as Map)['id'] as String;
+    final unsorted = (library['unsorted']! as List).cast<Map>();
     return {
       'merges': [
         {'fromId': id('Gift ideas'), 'intoId': id('Home ideas'), 'reason': 'Both collect things to buy for the home.'},
       ],
+      'renames': [
+        {'folderId': id('Funny'), 'name': 'Pets', 'emoji': '🐾', 'reason': 'Everything inside is about cats.'},
+      ],
       'moves': [
-        for (final p in library['unsorted']! as List) {'postId': (p as Map)['id'], 'folderId': id('Recipes')},
+        for (final p in unsorted)
+          if (!'${p['text']}'.contains('equipment')) {'postId': p['id'], 'folderId': id('Recipes')},
+      ],
+      'groups': [
+        {
+          'name': 'Home Workouts',
+          'emoji': '🧘',
+          'postIds': [
+            for (final p in unsorted)
+              if ('${p['text']}'.contains('equipment')) p['id'],
+          ],
+          'reason': 'Two no-equipment routines you can do at home.',
+        },
       ],
     };
   }
@@ -114,7 +130,7 @@ class _FakeApi extends Api {
     required String? thumbnailUrl,
     required List<String> hashtags,
     required List<Folder> folders,
-    required Map<String, List<String>> examples,
+    required Map<String, FolderContext> context,
     required List<Map<String, String>> hints,
     Duration timeout = const Duration(seconds: 8),
   }) async => AiAnswer(
@@ -453,7 +469,9 @@ void main() {
 
   testWidgets('tidy', (t) async {
     await shot(t, 'tidy', (repo, store) async {
-      await repo.db.rawUpdate("UPDATE posts SET folder_id = 'unsorted' WHERE author = 'ramenlab'");
+      await repo.db.rawUpdate(
+        "UPDATE posts SET folder_id = 'unsorted' WHERE author IN ('ramenlab', 'coach.dani', 'movewithnicole')",
+      );
       await store.reload();
       return TidyScreen(store: _withApi(store, repo));
     });

@@ -23,12 +23,12 @@ The same app also runs in a browser, served by the backend at its own address; s
 - **Opening a post**: on Android the link is handed to the platform's own app by package name, because a plain "view" request often lands in the browser. If the app is not installed, the browser opens.
 - **In the app**: favorites, an All posts view, and "Add a link" for pasting a link without the share sheet.
 - **Coming back to saves**: reminders (local notifications; set from the share sheet or a post's details), a watched flag that is set when a post is opened from Stash, a "To watch" view, and an Android home screen widget showing one unwatched post.
-- **More from the AI**: tags on every post, key points and a place pulled from long captions, search by meaning, and "Tidy up" (suggested folder merges and homes for Unsorted posts). Nothing in Tidy up changes until it is applied.
+- **More from the AI**: tags on every post, key points and a place pulled from long captions, search by meaning, and "Tidy up" (suggested folder merges, clearer names for vague folders like "Stuff", homes for Unsorted posts, and new folders for Unsorted posts that share a topic). Nothing in Tidy up changes until it is applied.
 - **Bulk and sharing**: long-press a post in a folder to select several and move, mark or delete them. "Send folder to someone" shares a folder as text; sharing or pasting that text into Stash imports it as a folder. This is a copy, not a live shared folder, which would need accounts and a database.
 - **Sign-in (placeholder)**: sign in, create account and reset password pages, with account settings (name, password, sign out, delete account). It is local to the phone and has no server behind it: accounts are stored in the app's database with a salted password hash, and a built-in demo account always works (`demo@stash.app` / `stash-demo`, also behind the "Use demo account" button). It protects nothing and does not sync. To make it real, replace the method bodies in `app/lib/services/auth.dart` with calls to an identity service; the screens need no changes.
 - **First launch**: a three-screen walkthrough, shown once to people with an empty library.
 - **AI description**: the AI writes a one-sentence description of each post from its caption and cover image. Cards show it (marked with a sparkle) in place of the raw caption, and search covers it.
-- **Sorting by content**: when no existing folder matches a post's topic, the AI proposes a new folder and it is created on save. Posts saved before the AI could answer are sorted the next time the app is open and online, including into new folders.
+- **Sorting by content**: the AI judges each folder by what is inside it (recent descriptions and its most common tags), not only by its name. When no existing folder matches a post's topic, it proposes a new folder and it is created on save; a proposed name that matches an existing folder under another spelling or a synonym (Recipe / Recipes, Gym / Workouts) files the post there instead. Posts saved before the AI could answer are sorted the next time the app is open and online, including into new folders.
 - **Offline**: saving only needs the URL. Posts saved without a preview, or filed by fallback, are finished by a queue the next time the main app is open and online.
 - **Duplicates**: a link that is already saved shows where it lives and turns Save into "Move to …".
 
@@ -48,7 +48,7 @@ npm start                # listens on :8787
 | `POST /v1/suggest` | AI description and tags for the post, plus a folder (existing or new) |
 | `POST /v1/extract` | key points and a place from a caption |
 | `POST /v1/search` | posts matching a query by meaning |
-| `POST /v1/tidy` | suggested folder merges and moves out of Unsorted |
+| `POST /v1/tidy` | suggested folder merges, renames, moves out of Unsorted and new folders for groups of Unsorted posts |
 
 ### Putting it online
 
