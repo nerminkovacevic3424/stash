@@ -3,6 +3,7 @@
 // in the share sheet's path, so they are allowed a little more time.
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
+import { cleanTidyPlan } from './grouping.js';
 import { FAST, MODEL, getClient } from './suggest.js';
 
 const clip = (s, n) => (typeof s === 'string' ? s.slice(0, n) : '');
@@ -87,27 +88,54 @@ const Tidy = z.object({
       reason: z.string().describe('one short sentence'),
     }),
   ),
+  renames: z.array(
+    z.object({
+      folder_id: z.string(),
+      name: z.string().describe('clearer 1-2 word Title Case name'),
+      emoji: z.string().describe('one emoji that fits the new name'),
+      reason: z.string().describe('one short sentence'),
+    }),
+  ),
   moves: z.array(
     z.object({
       post_id: z.string(),
       folder_id: z.string().describe('existing folder the post belongs in'),
     }),
   ),
+  groups: z.array(
+    z.object({
+      name: z.string().describe('1-2 word Title Case name for a new folder'),
+      emoji: z.string().describe('one emoji'),
+      post_ids: z.array(z.string()).describe('at least 2 Unsorted posts that share this topic'),
+      reason: z.string().describe('one short sentence'),
+    }),
+  ),
 });
 
-const TIDY_SYSTEM = `You help a person tidy their library of saved videos and posts. You get their folders (id, name, number of posts, a few descriptions of what is inside) and the posts sitting in "Unsorted" (id and description).
+const TIDY_SYSTEM = `You help a person tidy their library of saved videos and posts. You get their folders (id, name, number of posts, the most common tags inside, and a few descriptions of what is inside) and the posts sitting in "Unsorted" (id, description and tags).
 
-Suggest two kinds of change.
+The goal is a library where each folder means one clear topic and few posts sit in Unsorted. Suggest four kinds of change, and only ones the person would obviously agree with.
 
-"merges": pairs of folders that cover the same topic and would be better as one, such as "Food" and "Recipes", or "Gym" and "Workouts". Merge the smaller or vaguer folder into the better-named one. Only suggest a merge when the two really are the same topic; folders that are merely related (Travel and Hotels a person keeps separately) stay apart. Give a one-sentence reason. Each folder appears in at most one merge.
+"merges": pairs of folders that cover the same topic and would be better as one, such as "Food" and "Recipes", or "Gym" and "Workouts". Merge the smaller or vaguer folder into the better-named one. Only suggest a merge when the two really are the same topic; folders that are merely related (Travel and Hotels a person keeps separately, Recipes and Restaurants) stay apart. Each folder appears in at most one merge.
 
-"moves": Unsorted posts that clearly belong in one of the existing folders. Skip any post you are not confident about; leaving it unsorted is fine.
+"renames": folders whose name says nothing about what is inside ("Stuff", "New folder", "Saved", "Misc", "Folder 2") or clearly mismatches it, when the contents share one clear topic. Give a 1-2 word Title Case name and a fitting emoji. Leave a vague folder alone if its contents are mixed. Never rename a folder that is in a merge, and never rename into the name of another folder.
 
-Suggest nothing when the library is already tidy. Use only ids you were given.
+"moves": Unsorted posts that clearly belong in one of the existing folders (after merges, use the folder that is kept).
+
+"groups": new folders for Unsorted posts that share a topic no existing folder covers, at least 2 posts each. Name a group like a folder the person will keep using: a general topic in 1-2 words ("Skincare", "Gardening", "Money"), never one post's subject.
+
+A post goes in at most one move or group. Skip any post you are not confident about; leaving it in Unsorted is fine. Suggest nothing when the library is already tidy. Use only ids you were given. Write names in the language of the person's existing folder names, and reasons as one plain sentence each.
+
+<example>
+Folders: f1 "Recipes" (30 posts, tags pasta, baking), f2 "Food" (3 posts: "Easy chicken curry"), f3 "Stuff" (6 posts: "Monstera care tips", "How to repot a snake plant"), f4 "Travel" (12 posts).
+Unsorted: p1 "Hidden waterfalls in Bali", p2 "A 10-minute morning skincare routine", p3 "Why your retinol stings", p4 "Funny dog compilation", p5 "Vitamin C serum for beginners".
+Good answer: merge f2 into f1 ("Both hold recipes."); rename f3 to "Plants" 🪴 ("Everything in it is about houseplants."); move p1 to f4; group p2, p3, p5 as "Skincare" 🧴 ("Three posts about skincare routines and products."); leave p4 in Unsorted, since one funny video does not make a folder.
+</example>
 
 ${UNTRUSTED}`;
 
 export async function tidyLibrary(input) {
+  const empty = { merges: [], renames: [], moves: [], groups: [] };
   const folders = (Array.isArray(input.folders) ? input.folders : [])
     .filter((f) => f && typeof f.id === 'string' && typeof f.name === 'string' && f.id !== 'unsorted')
     .slice(0, 60)
@@ -115,28 +143,17 @@ export async function tidyLibrary(input) {
       id: f.id,
       name: clip(f.name, 60),
       posts: Number(f.count) || 0,
+      ...(Array.isArray(f.tags) && f.tags.length ? { tags: f.tags.slice(0, 8).map((t) => clip(t, 24)) } : {}),
       examples: (Array.isArray(f.examples) ? f.examples : []).slice(0, 4).map((e) => clip(e, 140)),
     }));
   const unsorted = (Array.isArray(input.unsorted) ? input.unsorted : [])
     .filter((p) => p && typeof p.id === 'string' && typeof p.text === 'string' && p.text.trim())
-    .slice(0, 80)
+    .slice(0, 120)
     .map((p) => ({ id: p.id, text: clip(p.text, 200) }));
-  if (folders.length < 2 && unsorted.length === 0) return { merges: [], moves: [] };
+  // Nothing to merge, rename, move or group.
+  if (folders.length === 0 && unsorted.length < 2) return empty;
 
-  const out = await ask(TIDY_SYSTEM, Tidy, { folders, unsorted }, 3000);
-  if (!out) return { merges: [], moves: [] };
-  const folderIds = new Set(folders.map((f) => f.id));
-  const postIds = new Set(unsorted.map((p) => p.id));
-  const used = new Set();
-  const merges = [];
-  for (const m of out.merges) {
-    if (m.from_id === m.into_id || !folderIds.has(m.from_id) || !folderIds.has(m.into_id)) continue;
-    if (used.has(m.from_id) || used.has(m.into_id)) continue;
-    used.add(m.from_id).add(m.into_id);
-    merges.push({ fromId: m.from_id, intoId: m.into_id, reason: m.reason.trim().slice(0, 160) });
-  }
-  const moves = out.moves
-    .filter((m) => postIds.has(m.post_id) && folderIds.has(m.folder_id))
-    .map((m) => ({ postId: m.post_id, folderId: m.folder_id }));
-  return { merges, moves };
+  const out = await ask(TIDY_SYSTEM, Tidy, { folders, unsorted }, 4000);
+  if (!out) return empty;
+  return cleanTidyPlan(out, folders, unsorted);
 }

@@ -6,7 +6,8 @@ import '../services/api.dart';
 import 'widgets.dart';
 
 /// Asks the AI to look over the library and propose clean-ups: folders that
-/// are really the same topic, and Unsorted posts that have an obvious home.
+/// are really the same topic, vague folder names, Unsorted posts that have an
+/// obvious home, and new folders for Unsorted posts that share a topic.
 /// Nothing changes until the user applies a suggestion.
 class TidyScreen extends StatefulWidget {
   const TidyScreen({super.key, required this.store});
@@ -21,7 +22,11 @@ enum _State { loading, ready, failed }
 class _TidyScreenState extends State<TidyScreen> {
   _State _state = _State.loading;
   List<FolderMerge> _merges = [];
+  List<FolderRename> _renames = [];
   List<PostMove> _moves = [];
+  List<NewFolderGroup> _groups = [];
+
+  bool get _empty => _merges.isEmpty && _renames.isEmpty && _moves.isEmpty && _groups.isEmpty;
 
   Store get store => widget.store;
 
@@ -35,17 +40,17 @@ class _TidyScreenState extends State<TidyScreen> {
     setState(() => _state = _State.loading);
     final repo = store.repo;
     final folders = await repo.folders();
-    final examples = await repo.folderExamples();
-    final unsorted = await repo.posts(folderId: unsortedId, limit: 80);
+    final context = await repo.folderContext();
+    final unsorted = await repo.posts(folderId: unsortedId, limit: 120);
     Map<String, dynamic>? answer;
     try {
       answer = await store.api.tidy({
         'folders': [
           for (final f in folders)
-            if (!f.isUnsorted) {'id': f.id, 'name': f.name, 'count': f.count, 'examples': examples[f.id] ?? const []},
+            if (!f.isUnsorted) (context[f.id] ?? const FolderContext()).toJson(f),
         ],
         'unsorted': [
-          for (final p in unsorted) {'id': p.id, 'text': p.aiDescription ?? p.caption ?? ''},
+          for (final p in unsorted) {'id': p.id, 'text': _postText(p)},
         ],
       });
     } on Unreachable {
@@ -64,13 +69,46 @@ class _TidyScreenState extends State<TidyScreen> {
           if (m is Map && folder(m['fromId']) != null && folder(m['intoId']) != null)
             FolderMerge(folder(m['fromId'])!, folder(m['intoId'])!, '${m['reason'] ?? ''}'),
       ];
+      _renames = [
+        for (final r in (answer['renames'] as List?) ?? const [])
+          if (r is Map && folder(r['folderId']) != null && r['name'] is String)
+            FolderRename(folder(r['folderId'])!, r['name'] as String, '${r['emoji'] ?? '📁'}', '${r['reason'] ?? ''}'),
+      ];
       _moves = [
         for (final m in (answer['moves'] as List?) ?? const [])
           if (m is Map && post(m['postId']) != null && folder(m['folderId']) != null)
             PostMove(post(m['postId'])!, folder(m['folderId'])!),
       ];
+      _groups = [
+        for (final g in (answer['groups'] as List?) ?? const [])
+          if (g is Map && g['name'] is String)
+            NewFolderGroup(g['name'] as String, '${g['emoji'] ?? '📁'}', [
+              for (final id in (g['postIds'] as List?) ?? const []) ?post(id),
+            ], '${g['reason'] ?? ''}'),
+      ]..removeWhere((g) => g.posts.length < 2);
       _state = _State.ready;
     });
+  }
+
+  /// Description first, then tags, so the AI sees the topic even when the
+  /// caption is only emoji.
+  static String _postText(Post p) {
+    final text = (p.aiDescription ?? p.caption ?? '').trim();
+    final tags = p.tags.isEmpty ? '' : ' [${p.tags.join(', ')}]';
+    return '$text$tags'.trim();
+  }
+
+  Future<void> _applyRename(FolderRename r) async {
+    await store.mutate(() => store.repo.updateFolder(r.folder.id, name: r.name, emoji: r.emoji));
+    if (mounted) setState(() => _renames.remove(r));
+  }
+
+  Future<void> _applyGroup(NewFolderGroup g) async {
+    await store.mutate(() async {
+      final folder = await store.repo.createFolder(g.name, emoji: g.emoji);
+      await store.repo.movePosts(g.posts.map((p) => p.id), folder.id);
+    });
+    if (mounted) setState(() => _groups.remove(g));
   }
 
   Future<void> _applyMerge(FolderMerge m) async {
@@ -123,7 +161,7 @@ class _TidyScreenState extends State<TidyScreen> {
         'Check your connection and the server in Settings, then try again.',
         action: FilledButton.tonal(onPressed: _ask, child: const Text('Try again')),
       ),
-      _State.ready when _merges.isEmpty && _moves.isEmpty => message(
+      _State.ready when _empty => message(
         Icons.check_circle_rounded,
         'Nothing to tidy',
         'Your folders each cover their own topic and nothing in Unsorted has an obvious home.',
@@ -173,6 +211,39 @@ class _TidyScreenState extends State<TidyScreen> {
               ),
             const SizedBox(height: 16),
           ],
+          if (_renames.isNotEmpty) ...[
+            Text('Clearer folder names', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 10),
+            for (final r in _renames)
+              _Suggestion(
+                onApply: () => _applyRename(r),
+                onSkip: () => setState(() => _renames.remove(r)),
+                applyLabel: 'Rename',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        FolderAvatar(emoji: r.folder.emoji, color: r.folder.color, size: 34),
+                        const SizedBox(width: 8),
+                        Flexible(child: Text(r.folder.name, style: theme.textTheme.titleSmall)),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: Icon(Icons.arrow_forward_rounded, size: 18, color: scheme.onSurfaceVariant),
+                        ),
+                        FolderAvatar(emoji: r.emoji, color: r.folder.color, size: 34),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(r.name, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                        ),
+                      ],
+                    ),
+                    if (r.reason.isNotEmpty) ...[const SizedBox(height: 8), Text(r.reason, style: muted)],
+                  ],
+                ),
+              ),
+            const SizedBox(height: 16),
+          ],
           if (_moves.isNotEmpty) ...[
             Row(
               children: [
@@ -212,6 +283,51 @@ class _TidyScreenState extends State<TidyScreen> {
                             style: theme.textTheme.labelLarge?.copyWith(color: scheme.primary),
                           ),
                         ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+          if (_groups.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Text('New folders for Unsorted', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 10),
+            for (final g in _groups)
+              _Suggestion(
+                onApply: () => _applyGroup(g),
+                onSkip: () => setState(() => _groups.remove(g)),
+                applyLabel: 'Create',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        FolderAvatar(emoji: g.emoji, color: g.name.length % 8, size: 34),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(g.name, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                        ),
+                        Text(
+                          '${g.posts.length} posts',
+                          style: theme.textTheme.labelLarge?.copyWith(color: scheme.onSurfaceVariant),
+                        ),
+                      ],
+                    ),
+                    if (g.reason.isNotEmpty) ...[const SizedBox(height: 8), Text(g.reason, style: muted)],
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      height: 52,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: g.posts.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 6),
+                        itemBuilder: (_, i) => PostThumb(
+                          url: g.posts[i].thumbnailUrl,
+                          platform: g.posts[i].platform,
+                          size: 52,
+                          radius: 12,
+                        ),
                       ),
                     ),
                   ],

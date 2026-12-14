@@ -182,7 +182,7 @@ const routes = {
   },
   'POST /v1/extract': (body) => quiet('extract', () => extractDetails(body), { points: [], place: null }),
   'POST /v1/search': (body) => quiet('search', () => searchPosts(body), { ids: [], failed: true }),
-  'POST /v1/tidy': (body) => quiet('tidy', () => tidyLibrary(body), { merges: [], moves: [], failed: true }),
+  'POST /v1/tidy': (body) => quiet('tidy', () => tidyLibrary(body), { merges: [], renames: [], moves: [], groups: [], failed: true }),
 };
 
 const server = http.createServer(async (req, res) => {
