@@ -87,6 +87,7 @@ export class Sharing {
                 (select max(p.updated_at) from posts p where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted) as changed_at,
                 (select count(*)::int from folder_follows ff where ff.owner_id = pf.owner_id and ff.folder_id = pf.folder_id) as followers,
                 exists (select 1 from folder_follows ff where ff.owner_id = pf.owner_id and ff.folder_id = pf.folder_id and ff.follower_id = $1) as following,
+                exists (select 1 from folder_members fm where fm.owner_id = pf.owner_id and fm.folder_id = pf.folder_id and fm.member_id = $1) as shared,
                 array(select p.thumbnail_url from posts p
                       where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted and p.thumbnail_url is not null
                       order by p.created_at desc limit 4) as covers
@@ -113,6 +114,7 @@ export class Sharing {
         count: r.count,
         followers: r.followers,
         following: r.following,
+        shared: r.shared,
         covers: r.covers ?? [],
         changedAt: r.changed_at,
       })),
