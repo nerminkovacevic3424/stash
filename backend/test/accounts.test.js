@@ -16,7 +16,7 @@ const mails = [];
 before(async () => {
   if (skip) return;
   db = connect(url);
-  await db.query('drop table if exists push_tokens, folder_follows, public_folders, blocks, messages, conversation_members, conversations, folder_members, friendships, posts, folders, email_tokens, sessions, users cascade; drop sequence if exists sync_seq, messages_id_seq');
+  await db.query('drop table if exists chat_media_chunks, chat_media, message_reactions, push_tokens, folder_follows, public_folders, blocks, messages, conversation_members, conversations, folder_members, friendships, posts, folders, email_tokens, sessions, users cascade; drop sequence if exists sync_seq, messages_id_seq');
   await db.migrate();
   server = createServer({ db, mail: async (m) => mails.push(m) });
   await new Promise((r) => server.listen(0, r));

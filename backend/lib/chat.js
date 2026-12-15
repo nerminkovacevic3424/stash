@@ -1,6 +1,7 @@
 import { fail, avatarPath } from './accounts.js';
 import { person, userId } from './social.js';
 import { firstLink, linkPreview } from './preview.js';
+import { ChatMedia } from './chatmedia.js';
 
 export const MAX_GROUP = 50;
 const MAX_TEXT = 4000;
@@ -35,6 +36,20 @@ function cleanAttachment(a) {
   throw fail(422, 'Unknown attachment', 'bad_attachment');
 }
 
+/** Reactions grouped by emoji, most used first: [{ emoji, userIds }]. */
+function groupReactions(list) {
+  const by = new Map();
+  for (const r of list ?? []) {
+    if (!by.has(r.emoji)) by.set(r.emoji, []);
+    by.get(r.emoji).push(r.userId);
+  }
+  return [...by].map(([emoji, userIds]) => ({ emoji, userIds })).sort((a, b) => b.userIds.length - a.userIds.length);
+}
+
+/** A single emoji (with skin tone or joined parts), nothing else. */
+const EMOJI = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator})[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Emoji_Component}\u200d\ufe0f\u20e3]*$/u;
+export const isEmoji = (v) => typeof v === 'string' && v.length <= 32 && EMOJI.test(v);
+
 const message = (r) => ({
   id: r.id,
   conversationId: r.conversation_id,
@@ -44,13 +59,28 @@ const message = (r) => ({
   attachment: r.deleted_at ? null : r.attachment,
   // The first link's title, text and picture; arrives as an updated message a moment after the message itself.
   preview: r.deleted_at ? null : r.preview ?? null,
+  reactions: r.deleted_at ? [] : groupReactions(r.reactions),
   clientId: r.client_id,
   createdAt: r.created_at,
   deleted: r.deleted_at != null,
 });
 
 const MESSAGE_COLS = `m.id, m.conversation_id, m.kind, m.body, m.attachment, m.preview, m.client_id, m.created_at, m.deleted_at,
+  (select json_agg(json_build_object('emoji', r.emoji, 'userId', r.user_id) order by r.created_at)
+     from message_reactions r where r.message_id = m.id) as reactions,
   s.id as sender_id, s.name as sender_name, s.username as sender_username, s.avatar_v as sender_avatar`;
+
+/** "📷 Photo", "🎥 3 videos", … with the caption after it. */
+function mediaSummary(items, caption) {
+  const kinds = new Set(items.map((i) => i.kind));
+  const n = items.length;
+  let what;
+  if (kinds.size > 1) what = `📎 ${n} photos and videos`;
+  else if (kinds.has('video')) what = n === 1 ? '🎥 Video' : `🎥 ${n} videos`;
+  else if (kinds.has('gif')) what = n === 1 ? 'GIF' : `${n} GIFs`;
+  else what = n === 1 ? '📷 Photo' : `📷 ${n} photos`;
+  return caption ? `${what}: ${caption}` : what;
+}
 
 /** One-to-one and group chats between friends. */
 export class Chat {
@@ -60,6 +90,7 @@ export class Chat {
     this.social = social;
     this.sharing = sharing;
     this.previewer = previewer;
+    this.media = new ChatMedia(db);
     /** Previews still being fetched, so tests (and shutdown) can wait for them. */
     this.pending = new Set();
   }
@@ -299,19 +330,28 @@ export class Chat {
     const id = convId(conversationId);
     const conv = await this.#membership(user.id, id);
     const body = String(text ?? '').trim().slice(0, MAX_TEXT);
-    const att = cleanAttachment(attachment);
-    if (!body && !att) throw fail(422, 'Write something first', 'empty');
-    if (conv.kind === 'direct') {
-      const others = (await this.#memberIds(id)).filter((m) => m !== user.id);
-      if (others.length !== 1 || !(await this.social.areFriends(user.id, others[0]))) {
-        throw fail(403, 'You can only message friends', 'not_friends');
-      }
-    }
+    const media = attachment?.type === 'media';
+    let att = media ? null : cleanAttachment(attachment);
+    if (!body && !att && !media) throw fail(422, 'Write something first', 'empty');
+    await this.#canWrite(user, id, conv);
     if (att?.type === 'folder') await this.sharing.role(user, att.ownerId, att.folderId); // must be able to see it
     const cid = str(clientId, 64);
-    const { message: msg, fresh } = await this.db.tx((c) =>
-      this.#post(c, id, user.id, { kind: att ? att.type : 'text', text: body, attachment: att, clientId: cid }),
-    );
+    const { message: msg, fresh } = await this.db.tx(async (c) => {
+      let ids = [];
+      if (media) {
+        // A retry of a media message that already went out: the files are taken.
+        if (cid) {
+          const { rows } = await c.query(`select 1 from messages where sender_id = $1 and client_id = $2`, [user.id, cid]);
+          if (rows.length) return this.#post(c, id, user.id, { clientId: cid });
+        }
+        const claimed = await this.media.claim(c, user, id, attachment.items);
+        ids = claimed.ids;
+        att = { type: 'media', items: claimed.items };
+      }
+      const out = await this.#post(c, id, user.id, { kind: att ? att.type : 'text', text: body, attachment: att, clientId: cid });
+      if (out.fresh) await this.media.attach(c, ids, Number(out.message.id));
+      return out;
+    });
     if (fresh) {
       await this.#announce(id, msg);
       // Apps open right now get it at once.
@@ -322,6 +362,65 @@ export class Chat {
       await this.#notify(conv, user, body, att);
       const link = att ? null : firstLink(body);
       if (link) this.#preview(id, Number(msg.id), link);
+    }
+    return { message: msg };
+  }
+
+  /** In a one-to-one chat you can only write (or react) while you are still friends. */
+  async #canWrite(user, id, conv) {
+    if (conv.kind !== 'direct') return;
+    const others = (await this.#memberIds(id)).filter((m) => m !== user.id);
+    if (others.length !== 1 || !(await this.social.areFriends(user.id, others[0]))) {
+      throw fail(403, 'You can only message friends', 'not_friends');
+    }
+  }
+
+  /** Receives a photo, video or GIF file for this chat, before it is sent. */
+  async upload(user, { conversationId }, stream, length) {
+    const id = convId(conversationId);
+    const conv = await this.#membership(user.id, id);
+    await this.#canWrite(user, id, conv);
+    return { media: await this.media.upload(user, id, stream, length) };
+  }
+
+  /**
+   * Adds, changes or removes your reaction. Sending the emoji you already
+   * picked takes it away; an empty one too.
+   */
+  async react(user, { messageId, emoji }) {
+    const mid = Number(messageId) || 0;
+    const { rows } = await this.db.query(
+      `select m.conversation_id, m.sender_id, m.kind, m.body, m.deleted_at from messages m where m.id = $1`,
+      [mid],
+    );
+    if (!rows.length) throw fail(404, 'Message not found', 'not_found');
+    const m = rows[0];
+    const conv = await this.#membership(user.id, m.conversation_id);
+    if (m.kind === 'system' || m.deleted_at) throw fail(422, 'You cannot react to that message', 'bad_message');
+    await this.#canWrite(user, m.conversation_id, conv);
+    const e = emoji == null || emoji === '' ? null : String(emoji);
+    if (e != null && !isEmoji(e)) throw fail(422, 'Pick an emoji', 'bad_emoji');
+    let added = false;
+    await this.db.tx(async (c) => {
+      const { rows: mine } = await c.query(`delete from message_reactions where message_id = $1 and user_id = $2 returning emoji`, [mid, user.id]);
+      if (e != null && mine[0]?.emoji !== e) {
+        await c.query(`insert into message_reactions (message_id, user_id, emoji) values ($1, $2, $3)`, [mid, user.id, e]);
+        added = true;
+      }
+    });
+    const { rows: out } = await this.db.query(`select ${MESSAGE_COLS} from messages m left join users s on s.id = m.sender_id where m.id = $1`, [mid]);
+    const msg = message(out[0]);
+    await this.#announce(m.conversation_id, msg);
+    if (added && m.sender_id && m.sender_id !== user.id && this.social.push?.enabled) {
+      const { rows: blocked } = await this.db.query(`select 1 from blocks where user_id = $1 and blocked_id = $2`, [m.sender_id, user.id]);
+      if (!blocked.length) {
+        const what = m.body ? `“${m.body.length > 60 ? `${m.body.slice(0, 60)}…` : m.body}”` : 'your message';
+        this.social.push.notify([m.sender_id], {
+          title: displayName(user),
+          body: `Reacted ${e} to ${what}`,
+          data: { type: 'message', conversationId: m.conversation_id },
+        });
+      }
     }
     return { message: msg };
   }
@@ -337,7 +436,7 @@ export class Chat {
     );
     if (!rows.length) return;
     const name = displayName(sender);
-    const what = att ? (att.type === 'post' ? 'Sent a post' : `Sent a folder: ${att.name}`) : body;
+    const what = att ? (att.type === 'media' ? mediaSummary(att.items, body) : att.type === 'post' ? 'Sent a post' : `Sent a folder: ${att.name}`) : body;
     const data = { type: 'message', conversationId: conv.id };
     this.social.push.notify(
       rows.map((r) => r.user_id),
@@ -388,6 +487,9 @@ export class Chat {
       [Number(messageId) || 0, user.id],
     );
     if (!rows.length) throw fail(404, 'Message not found', 'not_found');
+    // Its photos and videos are gone for everyone, and so are its reactions.
+    await this.db.query(`delete from chat_media where message_id = $1`, [Number(messageId)]);
+    await this.db.query(`delete from message_reactions where message_id = $1`, [Number(messageId)]);
     const { rows: out } = await this.db.query(`select ${MESSAGE_COLS} from messages m left join users s on s.id = m.sender_id where m.id = $1`, [Number(messageId)]);
     await this.#announce(rows[0].conversation_id, message(out[0]));
     return { ok: true };

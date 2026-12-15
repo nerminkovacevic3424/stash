@@ -15,6 +15,7 @@ import { Hub } from './lib/hub.js';
 import { Social } from './lib/social.js';
 import { Sharing } from './lib/sharing.js';
 import { Chat } from './lib/chat.js';
+import { Gifs } from './lib/chatmedia.js';
 import { Push } from './lib/push.js';
 import { QrLogin } from './lib/qr.js';
 import { message, resetForm } from './lib/pages.js';
@@ -51,6 +52,8 @@ const socialLimited = limiter(300, 60_000);
 const lookupLimited = limiter(30, 60_000);
 // The sign-in page asks every two seconds whether the phone approved its code.
 const pollLimited = limiter(120, 60_000);
+// Photos and videos sent in chats, per account.
+const uploadLimited = limiter(60, 10 * 60_000);
 
 // Behind a host's load balancer every request arrives from the proxy, so the
 // forwarded address is used instead. Only enable where a proxy really sets it.
@@ -65,7 +68,8 @@ function clientIp(req) {
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, OPTIONS',
-  'access-control-allow-headers': 'content-type, x-app-key, authorization',
+  'access-control-allow-headers': 'content-type, x-app-key, authorization, range',
+  'access-control-expose-headers': 'content-length, content-range, accept-ranges',
   'access-control-max-age': '86400',
 };
 
@@ -219,7 +223,7 @@ const routes = {
 const bearer = (req) => /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization ?? ''))?.[1];
 
 /** Routes that need a database. `user` is set for every route not marked open. */
-function accountRoutes(accounts, sync, { social, sharing, chat, push, qr }) {
+function accountRoutes(accounts, sync, { social, sharing, chat, push, qr, gifs }) {
   const ua = (ctx) => ctx.req.headers['user-agent'];
   return {
     // Open: rate limited per IP.
@@ -299,6 +303,8 @@ function accountRoutes(accounts, sync, { social, sharing, chat, push, qr }) {
     'POST /v1/chat/add': { social: true, run: (b, { user }) => chat.addMembers(user, b) },
     'POST /v1/chat/remove': { social: true, run: (b, { user }) => chat.removeMember(user, b) },
     'POST /v1/chat/leave': { social: true, run: (b, { user }) => chat.leave(user, b) },
+    'POST /v1/chat/react': { social: true, run: (b, { user }) => chat.react(user, b) },
+    'POST /v1/chat/gifs': { social: true, run: (b) => gifs.search(b.query) },
   };
 }
 
@@ -339,7 +345,7 @@ async function emailLinkPage(req, res, path, accounts) {
   }
 }
 
-export function createServer({ db = null, mail, push: pushOptions, previewer } = {}) {
+export function createServer({ db = null, mail, push: pushOptions, previewer, gifsKey } = {}) {
   const accounts = db ? new Accounts(db, mail && { mail }) : null;
   const sync = db ? new Sync(db) : null;
   const hub = new Hub();
@@ -348,8 +354,12 @@ export function createServer({ db = null, mail, push: pushOptions, previewer } =
   const chat = db ? new Chat(db, hub, social, sharing, previewer ? { previewer } : {}) : null;
   const push = db ? new Push(db, pushOptions) : null;
   const qr = db ? new QrLogin(db, accounts) : null;
+  const gifs = new Gifs(gifsKey);
   if (social) social.push = push;
-  const dbRoutes = db ? accountRoutes(accounts, sync, { social, sharing, chat, push, qr }) : {};
+  const dbRoutes = db ? accountRoutes(accounts, sync, { social, sharing, chat, push, qr, gifs }) : {};
+  // Uploads picked but never sent are cleared out now and then.
+  const sweeper = chat && setInterval(() => chat.media.sweep().catch((e) => console.error('media sweep:', e.message)), 60 * 60_000);
+  sweeper?.unref?.();
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -395,6 +405,25 @@ export function createServer({ db = null, mail, push: pushOptions, previewer } =
         return res.end(photo.data);
       }
 
+      // Photos and videos in chats. The address is a long random id that only
+      // the chat's members get, like a private link; sent files never change.
+      const media = (req.method === 'GET' || req.method === 'HEAD') && /^\/v1\/chat\/media\/([0-9a-f-]{36})$/i.exec(path);
+      if (media) return await serveMedia(req, res, chat, media[1]);
+
+      // A photo or video for a chat, sent as the file itself (not JSON).
+      if (req.method === 'POST' && path === '/v1/chat/upload') {
+        if (!db) return send(res, 503, { error: 'Accounts are not set up on this server yet.', code: 'accounts_off' });
+        if (APP_KEY && req.headers['x-app-key'] !== APP_KEY) return send(res, 401, { error: 'unauthorized' });
+        const user = await accounts.authenticate(bearer(req));
+        if (!user) return send(res, 401, { error: 'Please sign in again.', code: 'signed_out' });
+        if (socialLimited(user.id) || uploadLimited(user.id)) {
+          return send(res, 429, { error: 'Too many uploads. Wait a few minutes and try again.', code: 'rate_limited' });
+        }
+        const conversationId = new URL(req.url, 'http://x').searchParams.get('conversationId');
+        const out = await chat.upload(user, { conversationId }, req, Number(req.headers['content-length']) || 0);
+        return send(res, 200, out);
+      }
+
       const key = `${req.method} ${path}`;
       const route = dbRoutes[key];
       const handler = routes[key];
@@ -436,7 +465,55 @@ export function createServer({ db = null, mail, push: pushOptions, previewer } =
     }
   });
   server.hub = hub;
+  server.chat = chat;
   return server;
+}
+
+/** Sends a chat photo or video, or the part a player asks for (Range). */
+async function serveMedia(req, res, chat, id) {
+  const info = chat && (await chat.media.info(id));
+  if (!info) return send(res, 404, { error: 'not found' });
+  const headers = {
+    ...CORS,
+    'content-type': info.mime,
+    'accept-ranges': 'bytes',
+    'cache-control': 'private, max-age=31536000, immutable',
+    'x-content-type-options': 'nosniff',
+    'content-security-policy': "default-src 'none'",
+    'cross-origin-resource-policy': 'cross-origin',
+    'referrer-policy': 'no-referrer',
+  };
+  let start = 0;
+  let end = info.size - 1;
+  let status = 200;
+  const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? '').trim());
+  if (range && (range[1] || range[2])) {
+    if (range[1]) {
+      start = Number(range[1]);
+      if (range[2]) end = Math.min(Number(range[2]), info.size - 1);
+    } else {
+      start = Math.max(0, info.size - Number(range[2]));
+    }
+    if (start > end || start >= info.size) {
+      res.writeHead(416, { ...headers, 'content-range': `bytes */${info.size}` });
+      return res.end();
+    }
+    status = 206;
+    headers['content-range'] = `bytes ${start}-${end}/${info.size}`;
+  }
+  headers['content-length'] = end - start + 1;
+  res.writeHead(status, headers);
+  if (req.method === 'HEAD' || info.size === 0) return res.end();
+  for await (const piece of chat.media.read(info.id, start, end)) {
+    if (!res.write(piece)) {
+      await new Promise((r) => {
+        res.once('drain', r);
+        res.once('close', r);
+      });
+    }
+    if (res.destroyed) return;
+  }
+  res.end();
 }
 
 async function main() {
@@ -454,6 +531,7 @@ async function main() {
     if (!process.env.ANTHROPIC_API_KEY) console.log('  ANTHROPIC_API_KEY not set — AI suggestions disabled');
     if (!process.env.META_APP_TOKEN) console.log('  META_APP_TOKEN not set — Instagram uses Open Graph only');
     if (!process.env.FIREBASE_SERVICE_ACCOUNT) console.log('  FIREBASE_SERVICE_ACCOUNT not set — no phone notifications');
+    if (!process.env.GIPHY_API_KEY) console.log('  GIPHY_API_KEY not set — no GIF search in chats (GIF files still work)');
   });
   if (!process.env.RESEND_API_KEY && db) console.log('  RESEND_API_KEY not set — account emails are printed to the log');
 }
