@@ -52,6 +52,7 @@ dependencies:
   firebase_messaging: ^17.2.0
   mobile_scanner: ^7.5.1
   image_picker: ^1.2.4
+  video_player: ^2.10.0
 
 dev_dependencies:
   flutter_test:

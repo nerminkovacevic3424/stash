@@ -15,7 +15,7 @@ before(async () => {
   if (skip) return;
   db = connect(url);
   await db.query(
-    'drop table if exists qr_logins, avatars, push_tokens, folder_follows, public_folders, blocks, messages, conversation_members, conversations, folder_members, friendships, posts, folders, email_tokens, sessions, users cascade; drop sequence if exists sync_seq, messages_id_seq',
+    'drop table if exists chat_media_chunks, chat_media, message_reactions, qr_logins, avatars, push_tokens, folder_follows, public_folders, blocks, messages, conversation_members, conversations, folder_members, friendships, posts, folders, email_tokens, sessions, users cascade; drop sequence if exists sync_seq, messages_id_seq',
   );
   await db.migrate();
   await db.migrate(); // running it twice must be safe
@@ -482,6 +482,142 @@ test('links in chat messages get a preview', { skip }, async () => {
   assert.equal(gone.messages.find((m) => m.id === linked.message.id).preview, null, 'deleting drops the preview');
   await ok('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: 'https://unknown.example/x', clientId: 'c-nolink' } });
   await live.close();
+});
+
+test('reactions on messages', { skip }, async () => {
+  const { conversation } = await ok('/v1/chat/direct', { token: ana.token, body: { userId: ben.id } });
+  const anaLive = listen(ana.token);
+  await anaLive.waitFor('hello');
+  const sent = await ok('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: 'Tacos tonight?', clientId: 'c-react' } });
+  const mid = sent.message.id;
+  assert.deepEqual(sent.message.reactions, []);
+
+  let r = await ok('/v1/chat/react', { token: ben.token, body: { messageId: mid, emoji: '❤️' } });
+  assert.deepEqual(r.message.reactions, [{ emoji: '❤️', userIds: [ben.id] }]);
+  const ev = await anaLive.waitFor('message', (d) => d.message.id === mid && d.message.reactions.length);
+  assert.equal(ev.data.message.reactions[0].emoji, '❤️');
+
+  // A different emoji replaces yours; the same one again takes it away.
+  await ok('/v1/chat/react', { token: ana.token, body: { messageId: mid, emoji: '👍🏽' } });
+  r = await ok('/v1/chat/react', { token: ben.token, body: { messageId: mid, emoji: '👍🏽' } });
+  assert.deepEqual(r.message.reactions, [{ emoji: '👍🏽', userIds: [ana.id, ben.id] }]);
+  r = await ok('/v1/chat/react', { token: ben.token, body: { messageId: mid, emoji: '👍🏽' } });
+  assert.deepEqual(r.message.reactions, [{ emoji: '👍🏽', userIds: [ana.id] }]);
+  const page = await ok('/v1/chat/messages', { token: ben.token, body: { conversationId: conversation.id } });
+  assert.deepEqual(page.messages.find((m) => m.id === mid).reactions, [{ emoji: '👍🏽', userIds: [ana.id] }]);
+  const list = await ok('/v1/chat/conversations', { token: ben.token, method: 'GET' });
+  assert.deepEqual(list.conversations.find((c) => c.id === conversation.id).lastMessage.reactions, [{ emoji: '👍🏽', userIds: [ana.id] }]);
+
+  // Only emoji, only members, not on deleted messages.
+  assert.equal((await call('/v1/chat/react', { token: ben.token, body: { messageId: mid, emoji: 'lol' } })).status, 422);
+  assert.equal((await call('/v1/chat/react', { token: ben.token, body: { messageId: mid, emoji: '❤️<script>' } })).status, 422);
+  assert.equal((await call('/v1/chat/react', { token: cid.token, body: { messageId: mid, emoji: '❤️' } })).status, 404);
+  assert.equal((await call('/v1/chat/react', { token: ben.token, body: { messageId: 999999, emoji: '❤️' } })).status, 404);
+  await ok('/v1/chat/delete', { token: ana.token, body: { messageId: mid } });
+  assert.equal((await call('/v1/chat/react', { token: ben.token, body: { messageId: mid, emoji: '❤️' } })).status, 422);
+  const after = await ok('/v1/chat/messages', { token: ben.token, body: { conversationId: conversation.id } });
+  assert.deepEqual(after.messages.find((m) => m.id === mid).reactions, []);
+  await anaLive.close();
+});
+
+test('photos, videos and GIFs in chats', { skip }, async () => {
+  const { conversation } = await ok('/v1/chat/direct', { token: ana.token, body: { userId: ben.id } });
+  const upload = (token, bytes, conversationId = conversation.id) =>
+    fetch(`${base}/v1/chat/upload?conversationId=${conversationId}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream' },
+      body: bytes,
+    }).then(async (res) => ({ status: res.status, json: await res.json() }));
+
+  // A small JPEG and a 1.3 MB "video" (three stored pieces).
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(2000, 7)]);
+  const video = Buffer.alloc(1_300_000);
+  video.write('ftypisom', 4, 'latin1');
+  for (let i = 12; i < video.length; i++) video[i] = i % 251;
+  const photo = await upload(ana.token, jpeg);
+  assert.equal(photo.status, 200, JSON.stringify(photo.json));
+  assert.equal(photo.json.media.kind, 'image');
+  const clip = (await upload(ana.token, video)).json.media;
+  assert.equal(clip.kind, 'video');
+  assert.equal(clip.size, video.length);
+  const cover = (await upload(ana.token, jpeg)).json.media;
+
+  // Not something else, not by outsiders.
+  assert.equal((await upload(ana.token, Buffer.from('hello there, not a picture'))).status, 415);
+  assert.equal((await upload(cid.token, jpeg)).status, 404);
+  assert.equal((await upload(ana.token, jpeg, 'nope')).status, 404);
+
+  // Not served before it is sent.
+  assert.equal((await fetch(`${base}${photo.json.media.url}`)).status, 404);
+
+  const sent = await ok('/v1/chat/send', {
+    token: ana.token,
+    body: {
+      conversationId: conversation.id,
+      text: 'From the trip',
+      clientId: 'c-media',
+      attachment: {
+        type: 'media',
+        items: [
+          { id: photo.json.media.id, width: 1200, height: 800 },
+          { id: clip.id, width: 720, height: 1280, duration: 12, poster: cover.id },
+          { source: 'giphy', url: 'https://media2.giphy.com/media/abc/200w.gif', width: 200, height: 150, title: 'Dance' },
+        ],
+      },
+    },
+  });
+  const m = sent.message;
+  assert.equal(m.kind, 'media');
+  assert.equal(m.text, 'From the trip');
+  assert.deepEqual(m.attachment.items.map((i) => i.kind), ['image', 'video', 'gif']);
+  assert.equal(m.attachment.items[1].poster, `/v1/chat/media/${cover.id}`);
+  assert.equal(m.attachment.items[1].duration, 12);
+  // The same send again (a retry) is the same message, not an error.
+  const retry = await ok('/v1/chat/send', {
+    token: ana.token,
+    body: { conversationId: conversation.id, clientId: 'c-media', attachment: { type: 'media', items: [{ id: photo.json.media.id }] } },
+  });
+  assert.equal(retry.message.id, m.id);
+  // A file goes out once.
+  assert.equal(
+    (await call('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, attachment: { type: 'media', items: [{ id: photo.json.media.id }] } } })).status,
+    422,
+  );
+  // Only GIPHY addresses for GIFs from search.
+  assert.equal(
+    (await call('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, attachment: { type: 'media', items: [{ source: 'giphy', url: 'https://evil.example/x.gif' }] } } })).status,
+    422,
+  );
+
+  // Served whole, or the part a video player asks for.
+  const whole = await fetch(`${base}${m.attachment.items[0].url}`);
+  assert.equal(whole.status, 200);
+  assert.equal(whole.headers.get('content-type'), 'image/jpeg');
+  assert.deepEqual(Buffer.from(await whole.arrayBuffer()), jpeg);
+  const part = await fetch(`${base}${clip.url}`, { headers: { range: 'bytes=524000-1048700' } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get('content-range'), `bytes 524000-1048700/${video.length}`);
+  assert.deepEqual(Buffer.from(await part.arrayBuffer()), video.subarray(524000, 1048701));
+  const tail = await fetch(`${base}${clip.url}`, { headers: { range: 'bytes=-100' } });
+  assert.deepEqual(Buffer.from(await tail.arrayBuffer()), video.subarray(video.length - 100));
+  assert.equal((await fetch(`${base}${clip.url}`, { headers: { range: 'bytes=9999999-' } })).status, 416);
+  const all = await fetch(`${base}${clip.url}`);
+  assert.deepEqual(Buffer.from(await all.arrayBuffer()), video);
+
+  // Uploads never sent are cleared out after a day.
+  const stray = (await upload(ana.token, jpeg)).json.media;
+  await db.query(`update chat_media set created_at = now() - interval '2 days' where id = $1`, [stray.id]);
+  await server.chat.media.sweep();
+  assert.equal((await db.query(`select 1 from chat_media where id = $1`, [stray.id])).rows.length, 0);
+  assert.equal((await db.query(`select 1 from chat_media where id = $1`, [clip.id])).rows.length, 1, 'sent files stay');
+
+  // Deleting the message deletes its files.
+  await ok('/v1/chat/delete', { token: ana.token, body: { messageId: m.id } });
+  assert.equal((await fetch(`${base}${clip.url}`)).status, 404);
+  assert.equal((await db.query(`select count(*)::int as n from chat_media_chunks`)).rows[0].n, 0);
+
+  // GIF search is off without a key.
+  assert.deepEqual(await ok('/v1/chat/gifs', { token: ana.token, body: { query: 'cats' } }), { enabled: false, gifs: [] });
 });
 
 test('events need a valid sign-in; deleting an account cleans up', { skip }, async () => {

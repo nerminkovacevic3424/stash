@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -113,6 +114,52 @@ class Api {
     throw ApiError(
       res.statusCode,
       message is String && message.isNotEmpty ? message : 'Something went wrong (${res.statusCode}). Try again.',
+      map['code'] as String?,
+    );
+  }
+
+  /// Sends a file as it is (not JSON), reading it piece by piece, and
+  /// reports how much has gone out. Throws [Unreachable] or [ApiError].
+  Future<Map<String, dynamic>> upload(
+    String path, {
+    required Stream<List<int>> data,
+    required int length,
+    required String token,
+    void Function(double done)? onProgress,
+  }) async {
+    final req = http.StreamedRequest('POST', Uri.parse('$_base$path'))
+      ..contentLength = length
+      ..headers['content-type'] = 'application/octet-stream'
+      ..headers['authorization'] = 'Bearer $token';
+    if (Config.appKey.isNotEmpty) req.headers['x-app-key'] = Config.appKey;
+    var sent = 0;
+    unawaited(
+      data
+          .map((chunk) {
+            sent += chunk.length;
+            if (length > 0) onProgress?.call((sent / length).clamp(0, 1).toDouble());
+            return chunk;
+          })
+          .pipe(req.sink)
+          .catchError((Object _) {}),
+    );
+    final http.Response res;
+    try {
+      res = await http.Response.fromStream(await _client.send(req).timeout(const Duration(minutes: 10)));
+    } catch (_) {
+      throw Unreachable();
+    }
+    Object? json;
+    try {
+      json = jsonDecode(utf8.decode(res.bodyBytes));
+    } catch (_) {}
+    final map = json is Map<String, dynamic> ? json : const <String, dynamic>{};
+    if (res.statusCode == 200 && json is Map<String, dynamic>) return json;
+    if (res.statusCode >= 500 && map['code'] == null) throw Unreachable();
+    final message = map['error'];
+    throw ApiError(
+      res.statusCode,
+      message is String && message.isNotEmpty ? message : 'That file could not be sent (${res.statusCode}).',
       map['code'] as String?,
     );
   }

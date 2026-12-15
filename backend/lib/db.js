@@ -214,6 +214,37 @@ create table if not exists qr_logins (
   created_at timestamptz not null default now(),
   expires_at timestamptz not null
 );
+
+-- One reaction per person per message.
+create table if not exists message_reactions (
+  message_id bigint not null references messages(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  emoji text not null,
+  created_at timestamptz not null default now(),
+  primary key (message_id, user_id)
+);
+
+-- Photos, videos and GIFs sent in chats, kept in pieces of CHUNK bytes so a
+-- big video never sits in memory whole and can be played from any point.
+-- Uploaded first, then attached to a message; uploads never sent are removed.
+create table if not exists chat_media (
+  id uuid primary key default gen_random_uuid(),
+  conversation_id uuid not null references conversations(id) on delete cascade,
+  uploader_id uuid references users(id) on delete set null,
+  message_id bigint references messages(id) on delete cascade,
+  mime text not null,
+  size bigint not null default 0,
+  complete boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create index if not exists chat_media_message on chat_media (message_id);
+create index if not exists chat_media_unsent on chat_media (created_at) where message_id is null;
+create table if not exists chat_media_chunks (
+  media_id uuid not null references chat_media(id) on delete cascade,
+  n int not null,
+  data bytea not null,
+  primary key (media_id, n)
+);
 `;
 
 /**
