@@ -135,6 +135,13 @@ test('public folders show in Explore and can be followed', { skip }, async () =>
   assert.deepEqual((await get('/v1/share/folders', ana.token)).public, { tacos: 1 });
   assert.equal((await ok('/v1/explore', { token: ben.token, body: { sort: 'popular' } })).folders[0].followers, 1);
 
+  // Anyone can open Ana's profile without being her friend: only her public folders show.
+  const { profile } = await ok('/v1/social/profile', { token: ben.token, body: { userId: ana.id } });
+  assert.equal(profile.state, 'none');
+  assert.ok(!Number.isNaN(Date.parse(profile.joinedAt)));
+  assert.deepEqual(profile.publicFolders.map((f) => [f.name, f.count, f.followers, f.following, f.shared]), [['Taco Tuesday', 1, 1, true, false]]);
+  assert.deepEqual(profile.publicFolders[0].covers, []);
+
   await ok('/v1/explore/unfollow', { token: ben.token, body: { ownerId: ana.id, folderId: 'tacos' } });
   assert.equal((await get('/v1/share/folders', ben.token)).shared.length, 0);
 
