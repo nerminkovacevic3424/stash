@@ -2,6 +2,7 @@ import { fail, avatarPath } from './accounts.js';
 import { person, userId } from './social.js';
 import { firstLink, linkPreview } from './preview.js';
 import { ChatMedia } from './chatmedia.js';
+import { Cipher } from './crypt.js';
 
 export const MAX_GROUP = 50;
 const MAX_TEXT = 4000;
@@ -50,36 +51,39 @@ function groupReactions(list) {
 const EMOJI = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator})[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Emoji_Component}\u200d\ufe0f\u20e3]*$/u;
 export const isEmoji = (v) => typeof v === 'string' && v.length <= 32 && EMOJI.test(v);
 
-const message = (r) => ({
+// Texts, attachments and previews are stored encrypted with the chat's id
+// (see crypt.js); `cipher` opens them.
+const message = (r, cipher) => ({
   id: r.id,
   conversationId: r.conversation_id,
   sender: person(r, 'sender_'),
   kind: r.kind,
-  text: r.deleted_at ? '' : r.body,
-  attachment: r.deleted_at ? null : r.attachment,
+  text: r.deleted_at ? '' : cipher.openText(r.body, r.conversation_id) ?? '',
+  attachment: r.deleted_at ? null : cipher.openJson(r.attachment, r.conversation_id),
   // The first link's title, text and picture; arrives as an updated message a moment after the message itself.
-  preview: r.deleted_at ? null : r.preview ?? null,
+  preview: r.deleted_at ? null : cipher.openJson(r.preview, r.conversation_id),
   reactions: r.deleted_at ? [] : groupReactions(r.reactions),
   // The message this one answers, as it is now (deleted shows as deleted).
-  replyTo: r.deleted_at || !r.reply_to ? null : replyOf(r.reply_to),
+  replyTo: r.deleted_at || !r.reply_to ? null : replyOf(r.reply_to, cipher, r.conversation_id),
   clientId: r.client_id,
   createdAt: r.created_at,
   deleted: r.deleted_at != null,
 });
 
-const replyOf = (q) => ({
+// A reply is always in the same chat as the message it answers.
+const replyOf = (q, cipher, conversationId) => ({
   id: q.id,
   sender: q.sender_id ? { id: q.sender_id, name: q.sender_name, username: q.sender_username ?? null } : null,
   kind: q.kind,
-  text: q.deleted ? '' : q.text ?? '',
-  attachment: q.deleted ? null : q.attachment ?? null,
+  text: q.deleted ? '' : (cipher.openText(q.text, conversationId) ?? '').slice(0, 300),
+  attachment: q.deleted ? null : cipher.openJson(q.attachment, conversationId),
   deleted: !!q.deleted,
 });
 
 const MESSAGE_COLS = `m.id, m.conversation_id, m.kind, m.body, m.attachment, m.preview, m.client_id, m.created_at, m.deleted_at,
   (select json_agg(json_build_object('emoji', r.emoji, 'userId', r.user_id) order by r.created_at)
      from message_reactions r where r.message_id = m.id) as reactions,
-  (select json_build_object('id', q.id, 'kind', q.kind, 'text', left(q.body, 300), 'attachment', q.attachment,
+  (select json_build_object('id', q.id, 'kind', q.kind, 'text', q.body, 'attachment', q.attachment,
             'deleted', q.deleted_at is not null, 'sender_id', qs.id, 'sender_name', qs.name, 'sender_username', qs.username)
      from messages q left join users qs on qs.id = q.sender_id where q.id = m.reply_to) as reply_to,
   s.id as sender_id, s.name as sender_name, s.username as sender_username, s.avatar_v as sender_avatar`;
@@ -98,13 +102,14 @@ function mediaSummary(items, caption) {
 
 /** One-to-one and group chats between friends. */
 export class Chat {
-  constructor(db, hub, social, sharing, { previewer = linkPreview } = {}) {
+  constructor(db, hub, social, sharing, { previewer = linkPreview, cipher = new Cipher(null) } = {}) {
     this.db = db;
     this.hub = hub;
     this.social = social;
     this.sharing = sharing;
     this.previewer = previewer;
-    this.media = new ChatMedia(db);
+    this.cipher = cipher;
+    this.media = new ChatMedia(db, cipher);
     /** Previews still being fetched, so tests (and shutdown) can wait for them. */
     this.pending = new Set();
   }
@@ -116,11 +121,11 @@ export class Chat {
       if (!preview) return;
       const { rows } = await this.db.query(
         `update messages set preview = $2 where id = $1 and deleted_at is null returning id`,
-        [msgId, JSON.stringify(preview)],
+        [msgId, this.cipher.json(preview, id)],
       );
       if (!rows.length) return;
       const { rows: out } = await this.db.query(`select ${MESSAGE_COLS} from messages m left join users s on s.id = m.sender_id where m.id = $1`, [msgId]);
-      await this.#announce(id, message(out[0]));
+      await this.#announce(id, message(out[0], this.cipher));
     })().catch((err) => console.error('link preview failed:', err?.message));
     this.pending.add(job);
     job.finally(() => this.pending.delete(job));
@@ -147,7 +152,7 @@ export class Chat {
       `insert into messages (conversation_id, sender_id, kind, body, attachment, client_id, reply_to)
        values ($1, $2, $3, $4, $5, $6, $7)
        on conflict (sender_id, client_id) do nothing returning id`,
-      [id, sender, kind, text, attachment && JSON.stringify(attachment), clientId, replyTo],
+      [id, sender, kind, this.cipher.text(text, id), attachment ? this.cipher.json(attachment, id) : null, clientId, replyTo],
     );
     let msgId = rows[0]?.id;
     let fresh = true;
@@ -162,7 +167,7 @@ export class Chat {
       }
     }
     const { rows: out } = await client.query(`select ${MESSAGE_COLS} from messages m left join users s on s.id = m.sender_id where m.id = $1`, [msgId]);
-    return { message: message(out[0]), fresh };
+    return { message: message(out[0], this.cipher), fresh };
   }
 
   async #announce(id, msg) {
@@ -214,7 +219,7 @@ export class Chat {
         readUpTo: Number(r.read_up_to),
         updatedAt: r.last_message_at,
         members,
-        lastMessage: r.last ? message(r.last) : null,
+        lastMessage: r.last ? message(r.last, this.cipher) : null,
         // In a one-to-one chat you can only write while you are still friends.
         canSend: r.kind === 'group' || (others.length === 1 && friends.has(others[0].id)),
       };
@@ -337,7 +342,7 @@ export class Chat {
       ));
     }
     if (rows.length) await this.#delivered(id, [user.id], Number(rows[rows.length - 1].id));
-    return { messages: rows.map(message), more: rows.length === n };
+    return { messages: rows.map((r) => message(r, this.cipher)), more: rows.length === n };
   }
 
   async send(user, { conversationId, text, attachment, clientId, replyTo }) {
@@ -433,12 +438,13 @@ export class Chat {
       }
     });
     const { rows: out } = await this.db.query(`select ${MESSAGE_COLS} from messages m left join users s on s.id = m.sender_id where m.id = $1`, [mid]);
-    const msg = message(out[0]);
+    const msg = message(out[0], this.cipher);
     await this.#announce(m.conversation_id, msg);
     if (added && m.sender_id && m.sender_id !== user.id && this.social.push?.enabled) {
       const { rows: blocked } = await this.db.query(`select 1 from blocks where user_id = $1 and blocked_id = $2`, [m.sender_id, user.id]);
       if (!blocked.length) {
-        const what = m.body ? `“${m.body.length > 60 ? `${m.body.slice(0, 60)}…` : m.body}”` : 'your message';
+        const body = this.cipher.openText(m.body, m.conversation_id) ?? '';
+        const what = body ? `“${body.length > 60 ? `${body.slice(0, 60)}…` : body}”` : 'your message';
         this.social.push.notify([m.sender_id], {
           title: displayName(user),
           body: `Reacted ${e} to ${what}`,
@@ -504,6 +510,47 @@ export class Chat {
   }
 
   /** Deletes one of your own messages for everyone. */
+  /**
+   * Encrypts messages and files stored before the key was set, a batch at a
+   * time. Safe to run again, and alongside the server. Returns the counts.
+   */
+  async encryptExisting({ batch = 200 } = {}) {
+    if (!this.cipher.on) return { messages: 0, pieces: 0 };
+    let messages = 0;
+    for (;;) {
+      const { rows } = await this.db.query(
+        `select id, conversation_id, body, attachment, preview from messages
+         where (body <> '' and body not like 'enc1:%')
+            or (attachment is not null and jsonb_typeof(attachment) <> 'string')
+            or (preview is not null and jsonb_typeof(preview) <> 'string')
+         order by id limit $1`,
+        [batch],
+      );
+      if (!rows.length) break;
+      for (const r of rows) {
+        const c = r.conversation_id;
+        // Only what is still plain: a preview may have been added (encrypted) meanwhile.
+        await this.db.query(
+          `update messages set
+             body = case when body = $2 then $3 else body end,
+             attachment = case when jsonb_typeof(attachment) = 'string' then attachment else $4::jsonb end,
+             preview = case when preview is null or jsonb_typeof(preview) = 'string' then preview else $5::jsonb end
+           where id = $1`,
+          [
+            r.id,
+            r.body,
+            r.body && !r.body.startsWith('enc1:') ? this.cipher.text(r.body, c) : r.body,
+            r.attachment == null ? null : typeof r.attachment === 'string' ? JSON.stringify(r.attachment) : this.cipher.json(r.attachment, c),
+            r.preview == null ? null : typeof r.preview === 'string' ? JSON.stringify(r.preview) : this.cipher.json(r.preview, c),
+          ],
+        );
+        messages++;
+      }
+    }
+    const pieces = await this.media.encryptExisting({ batch: 16 });
+    return { messages, pieces };
+  }
+
   async deleteMessage(user, { messageId }) {
     const { rows } = await this.db.query(
       `update messages set deleted_at = now(), body = '', attachment = null, preview = null
@@ -515,7 +562,7 @@ export class Chat {
     await this.db.query(`delete from chat_media where message_id = $1`, [Number(messageId)]);
     await this.db.query(`delete from message_reactions where message_id = $1`, [Number(messageId)]);
     const { rows: out } = await this.db.query(`select ${MESSAGE_COLS} from messages m left join users s on s.id = m.sender_id where m.id = $1`, [Number(messageId)]);
-    await this.#announce(rows[0].conversation_id, message(out[0]));
+    await this.#announce(rows[0].conversation_id, message(out[0], this.cipher));
     return { ok: true };
   }
 

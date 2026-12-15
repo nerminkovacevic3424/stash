@@ -246,6 +246,7 @@ create table if not exists chat_media_chunks (
   data bytea not null,
   primary key (media_id, n)
 );
+alter table chat_media_chunks add column if not exists enc boolean not null default false;
 `;
 
 /**

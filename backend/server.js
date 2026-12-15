@@ -16,6 +16,7 @@ import { Social } from './lib/social.js';
 import { Sharing } from './lib/sharing.js';
 import { Chat } from './lib/chat.js';
 import { Gifs } from './lib/chatmedia.js';
+import { Cipher, parseKey } from './lib/crypt.js';
 import { Push } from './lib/push.js';
 import { QrLogin } from './lib/qr.js';
 import { message, resetForm } from './lib/pages.js';
@@ -345,13 +346,15 @@ async function emailLinkPage(req, res, path, accounts) {
   }
 }
 
-export function createServer({ db = null, mail, push: pushOptions, previewer, gifsKey } = {}) {
+export function createServer({ db = null, mail, push: pushOptions, previewer, gifsKey, chatKey = process.env.CHAT_ENCRYPTION_KEY } = {}) {
   const accounts = db ? new Accounts(db, mail && { mail }) : null;
   const sync = db ? new Sync(db) : null;
   const hub = new Hub();
   const social = db ? new Social(db, hub) : null;
   const sharing = db ? new Sharing(db, hub, social) : null;
-  const chat = db ? new Chat(db, hub, social, sharing, previewer ? { previewer } : {}) : null;
+  // A malformed key stops the server here, before anything is stored with it.
+  const cipher = new Cipher(parseKey(chatKey));
+  const chat = db ? new Chat(db, hub, social, sharing, { cipher, ...(previewer && { previewer }) }) : null;
   const push = db ? new Push(db, pushOptions) : null;
   const qr = db ? new QrLogin(db, accounts) : null;
   const gifs = new Gifs(gifsKey);
@@ -524,8 +527,19 @@ async function main() {
   } else {
     console.log('  DATABASE_URL not set — accounts and sync disabled');
   }
-  createServer({ db }).listen(PORT, () => {
+  const server = createServer({ db });
+  server.listen(PORT, () => {
     console.log(`stash backend on :${PORT}`);
+    if (server.chat?.cipher.on) {
+      console.log('  chat encryption: on');
+      // Messages and files from before the key was set get encrypted in the background.
+      server.chat
+        .encryptExisting()
+        .then((r) => (r.messages || r.pieces) && console.log(`  encrypted ${r.messages} older messages and ${r.pieces} file pieces`))
+        .catch((e) => console.error('encrypting older messages failed:', e.message));
+    } else if (db) {
+      console.log('  CHAT_ENCRYPTION_KEY not set — chat messages are stored unencrypted');
+    }
     // Compress the big entry files now, not while the first visitor waits.
     for (const f of ['index.html', 'main.dart.js', 'flutter_bootstrap.js', 'sqlite3.wasm']) loadFile(f).catch(() => {});
     if (!process.env.ANTHROPIC_API_KEY) console.log('  ANTHROPIC_API_KEY not set — AI suggestions disabled');

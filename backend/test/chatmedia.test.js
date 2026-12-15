@@ -65,3 +65,29 @@ test('GIF search: off without a key, cached with one', async () => {
   assert.match(asked[1], /\/gifs\/trending\?/);
   await assert.rejects(new Gifs('key', async () => ({ ok: false })).search('x'), { status: 502 });
 });
+
+test('chat encryption: sealed values open only with the same key and place', async () => {
+  const { Cipher, parseKey, isSealed } = await import('../lib/crypt.js');
+  const key = Buffer.alloc(32, 9).toString('base64');
+  const c = new Cipher(parseKey(key));
+  const t = c.text('héllo 👋', 'chat-a');
+  assert.ok(isSealed(t));
+  assert.notEqual(t, c.text('héllo 👋', 'chat-a')); // fresh nonce each time
+  assert.equal(c.openText(t, 'chat-a'), 'héllo 👋');
+  assert.equal(c.openText(t, 'chat-b'), null); // moved to another chat
+  assert.equal(new Cipher(parseKey(Buffer.alloc(32, 1).toString('hex'))).openText(t, 'chat-a'), null); // wrong key
+  assert.equal(new Cipher(null).openText(t, 'chat-a'), null); // no key
+  assert.equal(c.openText('plain from before', 'chat-a'), 'plain from before');
+  assert.equal(c.text('', 'x'), '');
+  const j = JSON.parse(c.json({ a: 1 }, 'chat-a'));
+  assert.deepEqual(c.openJson(j, 'chat-a'), { a: 1 });
+  assert.deepEqual(c.openJson({ a: 2 }, 'chat-a'), { a: 2 });
+  const b = c.bytes(Buffer.from('abc'), 'f:0');
+  assert.equal(c.openBytes(b, 'f:0').toString(), 'abc');
+  assert.throws(() => c.openBytes(b, 'f:1'));
+  assert.throws(() => parseKey('too-short'));
+  assert.equal(parseKey(''), null);
+  const off = new Cipher(null);
+  assert.equal(off.text('plain', 'x'), 'plain');
+  assert.equal(off.json({ a: 1 }, 'x'), '{"a":1}');
+});
