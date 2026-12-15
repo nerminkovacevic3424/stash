@@ -34,8 +34,9 @@ import 'package:stash/ui/theme.dart';
 import 'package:stash/ui/widgets.dart';
 import 'package:stash/ui/wide_shell.dart';
 import 'package:stash/ui/post_card.dart';
-import 'package:stash/services/social.dart' show LinkPreview, Receipt;
+import 'package:stash/services/social.dart' show Gif, LinkPreview, MediaItem, Reaction, Receipt;
 import 'package:stash/ui/social/chats_screen.dart' show LinkPreviewCard, LinkText, Ticks;
+import 'package:stash/ui/social/chat_media.dart';
 import 'package:stash/ui/social/common.dart' show showProfile;
 import 'package:stash/ui/social/profile_screen.dart' show ProfileScreen;
 import 'package:stash/ui/main_shell.dart' show MainShell;
@@ -892,6 +893,131 @@ void main() {
         ),
       );
     });
+  });
+
+  Future<Uint8List> picture(Color a, Color b, int w, int h) async {
+    final rec = ui.PictureRecorder();
+    final canvas = Canvas(rec);
+    final rect = Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble());
+    canvas.drawRect(rect, Paint()..shader = LinearGradient(colors: [a, b]).createShader(rect));
+    final img = await rec.endRecording().toImage(w, h);
+    final data = await img.toByteData(format: ui.ImageByteFormat.png);
+    return data!.buffer.asUint8List();
+  }
+
+  testWidgets('chat media and reactions', (t) async {
+    await shot(t, 'chat_media', (_, store) async {
+      final me = store.social.me;
+      final beach = await picture(const Color(0xFFFF9A5A), const Color(0xFF5B5BD6), 300, 200);
+      final park = await picture(const Color(0xFF34C759), const Color(0xFF0A84FF), 200, 260);
+      final pasta = await picture(const Color(0xFFFFD60A), const Color(0xFFFF453A), 240, 240);
+      MediaItem photo(Uint8List b, int w, int h) => MediaItem({'kind': 'image', 'url': '', 'width': w, 'height': h, '_bytes': b});
+      final clip = MediaItem({'kind': 'video', 'url': '', 'width': 200, 'height': 260, 'duration': 74, '_bytes': park});
+      final gif = MediaItem({'kind': 'gif', 'url': '', 'width': 240, 'height': 240, '_bytes': pasta});
+      Widget side(bool mine, Widget child) => Align(
+        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+        child: Padding(padding: const EdgeInsets.only(bottom: 10), child: child),
+      );
+      Widget chips(List<Reaction> r) => Padding(
+        padding: const EdgeInsets.only(top: 3),
+        child: ReactionChips(reactions: r, me: me, onTap: (_) {}),
+      );
+      return Scaffold(
+        appBar: AppBar(title: const Text('Ana Lee')),
+        body: ListView(
+          padding: const EdgeInsets.all(12),
+          children: [
+            side(
+              false,
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  MediaGrid(items: [photo(beach, 300, 200)], onOpen: (_) {}),
+                  chips(const [Reaction('❤️', ['a', 'b']), Reaction('😮', ['c'])]),
+                ],
+              ),
+            ),
+            side(
+              true,
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  MediaGrid(items: [photo(beach, 300, 200), clip], onOpen: (_) {}),
+                  Container(
+                    margin: const EdgeInsets.only(top: 4),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                    decoration: BoxDecoration(color: const Color(0xFF5B5BD6), borderRadius: BorderRadius.circular(18)),
+                    child: const Text('From the weekend', style: TextStyle(color: Colors.white, fontSize: 15)),
+                  ),
+                  chips([Reaction('😂', [me])]),
+                ],
+              ),
+            ),
+            side(
+              false,
+              MediaGrid(
+                items: [photo(pasta, 240, 240), photo(beach, 300, 200), clip, photo(park, 200, 260), gif],
+                onOpen: (_) {},
+              ),
+            ),
+            side(true, MediaGrid(items: [gif], onOpen: (_) {}, maxWidth: 180)),
+            side(true, MediaGrid(items: [photo(park, 200, 260)], onOpen: (_) {}, progress: 0.4, maxWidth: 180)),
+          ],
+        ),
+        bottomNavigationBar: StagedTray(items: [
+          StagedMedia(kind: 'image', length: beach.length, open: () => Stream.value(beach), bytes: beach, width: 300, height: 200),
+          StagedMedia(kind: 'video', length: 1, open: () => const Stream.empty(), bytes: park, duration: 12),
+        ], onRemove: (_) {}),
+      );
+    });
+  });
+
+  testWidgets('message sheet', (t) async {
+    await shot(
+      t,
+      'chat_message_sheet',
+      (_, _) async => Builder(
+        builder: (context) => Scaffold(
+          body: Center(
+            child: TextButton(
+              onPressed: () => messageSheet(
+                context,
+                canReact: true,
+                current: '😂',
+                actions: const [
+                  Option('delete', Icons.delete_outline_rounded, 'Delete', 'Removes it for everyone', destructive: true),
+                ],
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+      after: () => t.tap(find.text('open')),
+    );
+  });
+
+  testWidgets('gif sheet without search', (t) async {
+    await shot(
+      t,
+      'chat_gif_sheet',
+      (_, _) async => Builder(
+        builder: (context) => Scaffold(
+          body: Center(
+            child: TextButton(
+              onPressed: () => showModalBottomSheet<void>(
+                context: context,
+                showDragHandle: true,
+                isScrollControlled: true,
+                builder: (_) => GifSheet(search: (_) async => (enabled: false, gifs: const <Gif>[])),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+      after: () => t.tap(find.text('open')),
+    );
   });
 
   testWidgets('folder without previews', (t) async {

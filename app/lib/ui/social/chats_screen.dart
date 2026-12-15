@@ -1,8 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:video_player/video_player.dart';
 
 import '../../data/store.dart';
 import '../../models.dart';
@@ -11,6 +15,7 @@ import '../dialogs.dart';
 import '../gallery.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'chat_media.dart';
 import 'common.dart';
 import 'friends_screen.dart';
 import 'shared_screens.dart';
@@ -52,7 +57,28 @@ String preview(Message? m, String me) {
   final who = m.kind == 'system' ? '' : (m.sender?.id == me ? 'You: ' : '');
   if (m.kind == 'post') return '${who}sent a post';
   if (m.kind == 'folder') return '${who}sent a folder';
+  if (m.kind == 'media') return '$who${mediaSummary(m.attachment?.media ?? const [], m.text)}';
   return '$who${m.text}';
+}
+
+/// "📷 Photo", "🎥 Video", "GIF", "📷 3 photos", then the caption.
+String mediaSummary(List<MediaItem> items, String caption) {
+  final videos = items.where((i) => i.isVideo).length;
+  final gifs = items.where((i) => i.kind == 'gif').length;
+  final photos = items.length - videos - gifs;
+  final String what;
+  if (items.length == 1) {
+    what = videos == 1 ? '🎥 Video' : (gifs == 1 ? 'GIF' : '📷 Photo');
+  } else if (videos == items.length) {
+    what = '🎥 ${items.length} videos';
+  } else if (photos == items.length) {
+    what = '📷 ${items.length} photos';
+  } else if (gifs == items.length) {
+    what = '${items.length} GIFs';
+  } else {
+    what = '📎 ${items.length} photos and videos';
+  }
+  return caption.trim().isEmpty ? what : '$what: ${caption.trim()}';
 }
 
 Future<void> openConversation(BuildContext context, Store store, String id) => Navigator.of(context).push(
@@ -303,6 +329,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
   final _scroll = ScrollController();
   StreamSubscription<SocialEvent>? _events;
 
+  /// Picked photos and videos, waiting for Send.
+  List<StagedMedia> _staged = [];
+
+  /// The files of media messages still sending or failed, by client id, for retries.
+  final Map<String, List<StagedMedia>> _outbox = {};
+  bool _picking = false;
+
   /// Oldest first.
   List<Message> _messages = [];
   bool _loading = true;
@@ -468,9 +501,246 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   void _sendText() {
     final t = _text.text.trim();
+    if (_staged.isNotEmpty) {
+      final items = _staged;
+      _text.clear();
+      setState(() => _staged = []);
+      unawaited(_sendMedia(items, t));
+      return;
+    }
     if (t.isEmpty) return;
     _text.clear();
     unawaited(_send(text: t));
+  }
+
+  void _replace(String clientId, Message Function(Message m) change) {
+    final i = _messages.indexWhere((x) => x.clientId == clientId);
+    if (i < 0) return;
+    setState(() => _messages = [..._messages]..[i] = change(_messages[i]));
+  }
+
+  /// Uploads the files one after another with a progress ring, then sends
+  /// the message. A retry uploads them again.
+  Future<void> _sendMedia(List<StagedMedia> items, String text, {Message? retry}) async {
+    final clientId = retry?.clientId ?? newClientId();
+    _outbox[clientId] = items;
+    final me = Person(id: social.me, name: store.auth.user?.name ?? '', username: store.auth.user?.username);
+    final local = Message(
+      id: retry?.id ?? -DateTime.now().microsecondsSinceEpoch,
+      conversationId: id,
+      sender: me,
+      kind: 'media',
+      text: text,
+      attachment: Attachment({
+        'type': 'media',
+        'items': [for (final s in items) s.local.json],
+      }),
+      clientId: clientId,
+      createdAt: retry?.createdAt ?? DateTime.now(),
+      deleted: false,
+      pending: 'sending',
+      progress: 0,
+    );
+    setState(() => _messages = _merge(_messages, [local]));
+    final total = items.fold<int>(0, (n, s) => n + s.length);
+    var before = 0;
+    var shown = 0.0;
+    try {
+      final sent = <Map<String, Object?>>[];
+      for (final s in items) {
+        final mediaId = await social.upload(
+          id,
+          data: s.open(),
+          length: s.length,
+          onProgress: (p) {
+            final all = total == 0 ? 1.0 : (before + p * s.length) / total;
+            // About a hundred redraws for the whole upload.
+            if (all - shown < 0.01 && all < 1) return;
+            shown = all;
+            if (mounted) _replace(clientId, (m) => m.copyWith(pending: 'sending', progress: all));
+          },
+        );
+        before += s.length;
+        sent.add({'id': mediaId, 'width': ?s.width, 'height': ?s.height, 'duration': ?s.duration});
+      }
+      final m = await social.send(
+        id,
+        text: text.isEmpty ? null : text,
+        attachment: {'type': 'media', 'items': sent},
+        clientId: clientId,
+      );
+      _outbox.remove(clientId);
+      if (mounted) setState(() => _messages = _merge(_messages, [m]));
+    } catch (e) {
+      if (!mounted) return;
+      _replace(clientId, (m) => m.copyWith(pending: 'failed'));
+      toast(context, e is SocialError ? e.message : 'That could not be sent. Tap it to try again.');
+    }
+  }
+
+  /// Photos and videos from the phone's library, up to ten at a time.
+  Future<void> _pickMedia() async {
+    if (_picking) return;
+    final room = maxMediaItems - _staged.length;
+    if (room <= 0) {
+      toast(context, 'Send up to $maxMediaItems photos or videos at once');
+      return;
+    }
+    _picking = true;
+    try {
+      final files = await ImagePicker().pickMultipleMedia(
+        imageQuality: 90,
+        maxWidth: 2560,
+        maxHeight: 2560,
+        limit: room >= 2 ? room : null,
+      );
+      if (files.isEmpty || !mounted) return;
+      final added = <StagedMedia>[];
+      for (final f in files.take(room)) {
+        final problem = await _stage(f, added);
+        if (problem != null && mounted) toast(context, problem);
+      }
+      if (mounted && added.isNotEmpty) setState(() => _staged = [..._staged, ...added]);
+      if (files.length > room && mounted) toast(context, 'Send up to $maxMediaItems photos or videos at once');
+    } catch (_) {
+      if (mounted) toast(context, 'Your photos could not be opened. Check that Swoopsy may use them.');
+    } finally {
+      _picking = false;
+    }
+  }
+
+  static const _videoTypes = {'mp4', 'mov', 'm4v', 'webm', '3gp'};
+  static const _imageLimit = 15 * 1024 * 1024;
+  static const _videoLimit = 100 * 1024 * 1024;
+
+  /// Reads one picked file; returns a reason when it can't be sent.
+  Future<String?> _stage(XFile f, List<StagedMedia> into) async {
+    final ext = f.name.contains('.') ? f.name.split('.').last.toLowerCase() : '';
+    final video = (f.mimeType?.startsWith('video/') ?? false) || _videoTypes.contains(ext);
+    final length = await f.length();
+    if (video) {
+      if (length > _videoLimit) return 'Videos can be up to 100 MB';
+      int? w, h, secs;
+      final c = VideoPlayerController.file(File(f.path));
+      try {
+        await c.initialize().timeout(const Duration(seconds: 8));
+        w = c.value.size.width.round();
+        h = c.value.size.height.round();
+        secs = c.value.duration.inSeconds;
+      } catch (_) {
+      } finally {
+        unawaited(c.dispose());
+      }
+      into.add(
+        StagedMedia(
+          kind: 'video',
+          length: length,
+          open: f.openRead,
+          path: f.path,
+          width: w != null && w > 0 ? w : null,
+          height: h != null && h > 0 ? h : null,
+          duration: secs != null && secs > 0 ? secs : null,
+        ),
+      );
+      return null;
+    }
+    if (length > _imageLimit) return 'Photos can be up to 15 MB';
+    if (ext == 'heic' || ext == 'heif') return 'HEIC photos can\'t be sent yet. Pick a JPEG or PNG.';
+    final bytes = await f.readAsBytes();
+    int? w, h;
+    try {
+      final img = await decodeImageFromList(bytes);
+      w = img.width;
+      h = img.height;
+      img.dispose();
+    } catch (_) {
+      return '${f.name} is not a photo Swoopsy can send';
+    }
+    into.add(
+      StagedMedia(
+        kind: ext == 'gif' ? 'gif' : 'image',
+        length: bytes.length,
+        open: () => Stream.value(bytes),
+        bytes: bytes,
+        width: w,
+        height: h,
+      ),
+    );
+    return null;
+  }
+
+  /// GIFs from GIPHY, or a GIF file when search is off.
+  Future<void> _pickGif() async {
+    final choice = await gifSheet(context, social);
+    if (choice == null || !mounted) return;
+    switch (choice) {
+      case PickedGif(:final gif):
+        await _send(
+          attachment: {
+            'type': 'media',
+            'items': [
+              {
+                'source': 'giphy',
+                'kind': 'gif',
+                'url': gif.url,
+                'width': ?gif.width,
+                'height': ?gif.height,
+                'title': gif.title,
+              },
+            ],
+          },
+        );
+      case GifFromFile():
+        final file = await FilePicker.pickFile(
+          dialogTitle: 'Choose a GIF',
+          type: FileType.custom,
+          allowedExtensions: const ['gif'],
+        );
+        if (file == null || !mounted) return;
+        final bytes = await file.readAsBytes();
+        if (bytes.length > _imageLimit) {
+          if (mounted) toast(context, 'GIFs can be up to 15 MB');
+          return;
+        }
+        int? w, h;
+        try {
+          final img = await decodeImageFromList(bytes);
+          w = img.width;
+          h = img.height;
+          img.dispose();
+        } catch (_) {
+          if (mounted) toast(context, 'That file is not a GIF Swoopsy can send');
+          return;
+        }
+        if (!mounted) return;
+        await _sendMedia([
+          StagedMedia(
+            kind: 'gif',
+            length: bytes.length,
+            open: () => Stream.value(bytes),
+            bytes: bytes,
+            width: w,
+            height: h,
+          ),
+        ], '');
+    }
+  }
+
+  /// Adds, changes or removes your reaction, shown at once.
+  Future<void> _react(Message m, String emoji) async {
+    if (m.pending != null || m.deleted || m.kind == 'system' || _conversation?.canSend == false) return;
+    final before = m.reactions;
+    setState(() => _messages = [
+      for (final x in _messages) x.id == m.id ? x.copyWith(reactions: Reaction.toggled(before, social.me, emoji)) : x,
+    ]);
+    try {
+      final updated = await social.react(m.id, emoji);
+      if (mounted) setState(() => _messages = _merge(_messages, [updated]));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _messages = [for (final x in _messages) x.id == m.id ? x.copyWith(reactions: before) : x]);
+      toast(context, e is SocialError ? e.message : 'Your reaction was not saved. Try again.');
+    }
   }
 
   Future<void> _attach() async {
@@ -568,15 +838,42 @@ class _ConversationScreenState extends State<ConversationScreen> {
   Future<void> _messageActions(Message m) async {
     final mine = m.sender?.id == social.me;
     if (m.pending == 'failed') {
-      final retry = await confirm(context, title: 'Not sent', message: 'Try sending it again?', confirmLabel: 'Retry');
+      final files = _outbox[m.clientId];
+      // Photos and videos whose files are gone (the chat was closed) can't be sent again.
+      final canRetry = m.kind != 'media' || files != null;
+      final retry =
+          canRetry &&
+          await confirm(context, title: 'Not sent', message: 'Try sending it again?', confirmLabel: 'Retry');
       if (retry) {
-        await _send(retry: m);
+        if (files != null) {
+          await _sendMedia(files, m.text, retry: m);
+        } else {
+          await _send(retry: m);
+        }
       } else if (mounted) {
+        _outbox.remove(m.clientId);
         setState(() => _messages = _messages.where((x) => x.clientId != m.clientId).toList());
       }
       return;
     }
-    if (!mine || m.deleted || m.pending != null || m.kind == 'system') return;
+    if (m.deleted || m.pending != null || m.kind == 'system') return;
+    final canDelete = mine;
+    final canReact = _conversation?.canSend != false;
+    if (!canDelete && !canReact) return;
+    final choice = await messageSheet(
+      context,
+      canReact: canReact,
+      current: m.reactionOf(social.me),
+      actions: [
+        if (canDelete)
+          const Option('delete', Icons.delete_outline_rounded, 'Delete', 'Removes it for everyone', destructive: true),
+      ],
+    );
+    if (choice == null || !mounted) return;
+    if (choice is ReactWith) {
+      await _react(m, choice.emoji);
+      return;
+    }
     final ok = await confirm(
       context,
       title: 'Delete this message?',
@@ -682,16 +979,35 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   Widget _composer(ColorScheme scheme) => SafeArea(
     top: false,
-    child: Padding(
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (_staged.isNotEmpty)
+          StagedTray(items: _staged, onRemove: (i) => setState(() => _staged = [..._staged]..removeAt(i))),
+        Padding(
+      padding: const EdgeInsets.fromLTRB(4, 6, 8, 8),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           IconButton(
             tooltip: 'Send a post or folder',
+            visualDensity: VisualDensity.compact,
             icon: const Icon(Icons.add_circle_outline_rounded),
             onPressed: _attach,
           ),
+          IconButton(
+            tooltip: 'Send photos or videos',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.photo_library_outlined),
+            onPressed: _pickMedia,
+          ),
+          IconButton(
+            tooltip: 'Send a GIF',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.gif_box_outlined),
+            onPressed: _pickGif,
+          ),
+          const SizedBox(width: 2),
           Expanded(
             child: TextField(
               controller: _text,
@@ -699,7 +1015,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
               maxLines: 5,
               textCapitalization: TextCapitalization.sentences,
               decoration: InputDecoration(
-                hintText: 'Message',
+                hintText: _staged.isEmpty ? 'Message' : 'Add a caption',
                 isDense: true,
                 filled: true,
                 fillColor: scheme.surfaceContainerHigh,
@@ -715,11 +1031,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
           const SizedBox(width: 6),
           IconButton.filled(
             tooltip: 'Send',
-            onPressed: _text.text.trim().isEmpty ? null : _sendText,
+            onPressed: _text.text.trim().isEmpty && _staged.isEmpty ? null : _sendText,
             icon: const Icon(Icons.send_rounded),
           ),
         ],
       ),
+        ),
+      ],
     ),
   );
 
@@ -767,6 +1085,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
               receipt: c?.receiptOf(m) ?? Receipt.sent,
               showName: c?.isGroup == true && !sameSender,
               onLongPress: () => _messageActions(m),
+              onReact: c?.canSend == false ? null : (e) => _react(m, e),
             ),
           ],
         );
@@ -782,12 +1101,16 @@ class _MessageTile extends StatelessWidget {
     required this.receipt,
     required this.showName,
     required this.onLongPress,
+    this.onReact,
   });
   final Store store;
   final Message message;
   final Receipt receipt;
   final bool showName;
   final VoidCallback onLongPress;
+
+  /// Null where you can't react (you left the group, or are no longer friends).
+  final void Function(String emoji)? onReact;
 
   @override
   Widget build(BuildContext context) {
@@ -810,6 +1133,30 @@ class _MessageTile extends StatelessWidget {
       body = Text(
         'Message deleted',
         style: TextStyle(fontStyle: FontStyle.italic, color: scheme.onSurfaceVariant),
+      );
+    } else if (m.kind == 'media' && m.attachment != null) {
+      final items = m.attachment!.media;
+      body = Column(
+        crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          MediaGrid(
+            items: items,
+            maxWidth: maxW,
+            progress: m.pending == 'sending' ? (m.progress ?? 0) : null,
+            onOpen: (i) => openMediaViewer(context, items, i),
+          ),
+          if (m.text.trim().isNotEmpty)
+            Container(
+              margin: const EdgeInsets.only(top: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+              decoration: BoxDecoration(
+                color: mine ? scheme.primary : scheme.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: LinkText(m.text, style: TextStyle(color: mine ? scheme.onPrimary : scheme.onSurface, fontSize: 15)),
+            ),
+        ],
       );
     } else if (m.attachment != null) {
       body = AttachmentCard(store: store, attachment: m.attachment!, mine: mine);
@@ -868,8 +1215,19 @@ class _MessageTile extends StatelessWidget {
                   GestureDetector(
                     onLongPress: onLongPress,
                     onTap: m.pending == 'failed' ? onLongPress : null,
+                    onDoubleTap: onReact != null && m.pending == null && !m.deleted ? () => onReact!('❤️') : null,
                     child: bubble,
                   ),
+                  if (m.reactions.isNotEmpty && !m.deleted)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: ReactionChips(
+                        reactions: m.reactions,
+                        me: store.social.me,
+                        onTap: (e) => onReact?.call(e),
+                        onLongPress: onLongPress,
+                      ),
+                    ),
                   Padding(
                     padding: const EdgeInsets.only(top: 2, left: 6, right: 6),
                     child: Row(

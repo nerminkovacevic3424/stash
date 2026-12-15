@@ -91,6 +91,80 @@ class Attachment {
   final Map<String, dynamic> json;
   String get type => json['type'] as String;
   String? str(String k) => json[k] as String?;
+
+  /// The photos, videos and GIFs of a media message.
+  List<MediaItem> get media => [
+    if (type == 'media')
+      for (final i in (json['items'] as List? ?? const [])) MediaItem(Map<String, dynamic>.from(i as Map)),
+  ];
+}
+
+/// A photo, video or GIF in a chat. `url` and `poster` are server paths,
+/// full addresses for GIFs from search, or a local path while sending.
+class MediaItem {
+  const MediaItem(this.json);
+  final Map<String, dynamic> json;
+  String get kind => json['kind'] as String? ?? 'image';
+  bool get isVideo => kind == 'video';
+  String get url => json['url'] as String? ?? '';
+  String? get poster => json['poster'] as String?;
+  int? get width => (json['width'] as num?)?.toInt();
+  int? get height => (json['height'] as num?)?.toInt();
+  int? get duration => (json['duration'] as num?)?.toInt();
+  String? get title => json['title'] as String?;
+
+  /// Picture bytes picked on this device, shown until the upload is done.
+  Uint8List? get localBytes => json['_bytes'] as Uint8List?;
+
+  /// Width / height, kept to sensible shapes.
+  double get aspect {
+    final w = width, h = height;
+    if (w == null || h == null || w <= 0 || h <= 0) return isVideo ? 9 / 16 : 1;
+    return (w / h).clamp(0.56, 2.0);
+  }
+}
+
+/// People's reactions on a message, grouped by emoji.
+class Reaction {
+  const Reaction(this.emoji, this.userIds);
+  final String emoji;
+  final List<String> userIds;
+
+  static List<Reaction> listFrom(Object? v) => [
+    for (final r in (v as List? ?? const []))
+      if (r is Map && r['emoji'] is String)
+        Reaction(r['emoji'] as String, [for (final u in (r['userIds'] as List? ?? const [])) u as String]),
+  ];
+
+  /// Applies your reaction locally, the way the server will.
+  static List<Reaction> toggled(List<Reaction> list, String me, String emoji) {
+    final before = list.where((r) => r.userIds.contains(me)).firstOrNull?.emoji;
+    final out = [
+      for (final r in list)
+        if (r.userIds.any((u) => u != me)) Reaction(r.emoji, [for (final u in r.userIds) if (u != me) u]),
+    ];
+    if (before != emoji) {
+      final i = out.indexWhere((r) => r.emoji == emoji);
+      if (i >= 0) {
+        out[i] = Reaction(emoji, [...out[i].userIds, me]);
+      } else {
+        out.add(Reaction(emoji, [me]));
+      }
+    }
+    out.sort((a, b) => b.userIds.length.compareTo(a.userIds.length));
+    return out;
+  }
+}
+
+/// A GIF from search, ready to send.
+class Gif {
+  const Gif(this.json);
+  final Map<String, dynamic> json;
+  String get id => json['id'] as String? ?? '';
+  String get url => json['url'] as String? ?? '';
+  String get title => json['title'] as String? ?? '';
+  int? get width => (json['width'] as num?)?.toInt();
+  int? get height => (json['height'] as num?)?.toInt();
 }
 
 /// What the server found at the first link in a message.
@@ -125,6 +199,8 @@ class Message {
     required this.deleted,
     this.preview,
     this.pending,
+    this.reactions = const [],
+    this.progress,
   });
 
   final int id;
@@ -143,6 +219,15 @@ class Message {
   /// Only on this device: 'sending' or 'failed'.
   final String? pending;
 
+  /// Grouped by emoji, most used first.
+  final List<Reaction> reactions;
+
+  /// Only on this device: how much of its photos and videos has uploaded, 0 to 1.
+  final double? progress;
+
+  /// Your reaction, if any.
+  String? reactionOf(String me) => reactions.where((r) => r.userIds.contains(me)).firstOrNull?.emoji;
+
   factory Message.fromJson(Map<String, dynamic> j) => Message(
     id: (j['id'] as num).toInt(),
     conversationId: j['conversationId'] as String,
@@ -154,9 +239,10 @@ class Message {
     createdAt: DateTime.parse(j['createdAt'] as String).toLocal(),
     deleted: j['deleted'] == true,
     preview: j['preview'] is Map<String, dynamic> ? LinkPreview(j['preview'] as Map<String, dynamic>) : null,
+    reactions: Reaction.listFrom(j['reactions']),
   );
 
-  Message copyWith({String? pending}) => Message(
+  Message copyWith({String? pending, List<Reaction>? reactions, double? progress}) => Message(
     id: id,
     conversationId: conversationId,
     sender: sender,
@@ -168,6 +254,8 @@ class Message {
     deleted: deleted,
     preview: preview,
     pending: pending,
+    reactions: reactions ?? this.reactions,
+    progress: progress,
   );
 }
 
@@ -671,6 +759,48 @@ class Social extends ChangeNotifier {
   }
 
   Future<void> deleteMessage(int id) => call('/v1/chat/delete', body: {'messageId': id});
+
+  /// Adds, changes or removes (the same emoji again) your reaction.
+  Future<Message> react(int messageId, String emoji) async {
+    final j = await call('/v1/chat/react', body: {'messageId': messageId, 'emoji': emoji});
+    return Message.fromJson(j['message'] as Map<String, dynamic>);
+  }
+
+  /// GIFs from GIPHY; `enabled` is false when the server has no GIPHY key.
+  Future<({bool enabled, List<Gif> gifs})> gifs(String query) async {
+    final j = await call('/v1/chat/gifs', body: {'query': query});
+    return (
+      enabled: j['enabled'] == true,
+      gifs: [for (final g in (j['gifs'] as List? ?? const [])) Gif(Map<String, dynamic>.from(g as Map))],
+    );
+  }
+
+  /// Sends a photo, video or GIF file for a chat, before the message.
+  /// Returns its id; reports progress from 0 to 1.
+  Future<String> upload(
+    String conversationId, {
+    required Stream<List<int>> data,
+    required int length,
+    void Function(double done)? onProgress,
+  }) async {
+    final token = auth.token;
+    if (token == null) throw const SocialError('Please sign in again.');
+    try {
+      final j = await api.upload(
+        '/v1/chat/upload?conversationId=${Uri.encodeQueryComponent(conversationId)}',
+        data: data,
+        length: length,
+        token: token,
+        onProgress: onProgress,
+      );
+      return (j['media'] as Map)['id'] as String;
+    } on Unreachable {
+      throw const SocialError('Can\'t reach the Swoopsy server. Check your connection and try again.');
+    } on ApiError catch (e) {
+      if (e.signedOut && auth.token == token) await auth.sessionExpired();
+      throw SocialError(e.message);
+    }
+  }
 
   Future<Conversation?> manage(String action, Map<String, Object?> body) async {
     final j = await call('/v1/chat/$action', body: body);
