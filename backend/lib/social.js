@@ -110,17 +110,24 @@ export class Social {
   /** Someone's profile: photo, bio, how you know them and their public folders. */
   async profile(user, { userId: id }) {
     const other = userId(id);
-    const { rows } = await this.db.query(`select id, name, username, avatar_v as avatar, bio from users where id = $1`, [other]);
+    const { rows } = await this.db.query(`select id, name, username, avatar_v as avatar, bio, created_at from users where id = $1`, [other]);
     // Blocked either way: look exactly like someone who does not exist.
     if (!rows.length || (other !== user.id && (await this.blocked(user.id, other)))) {
       throw fail(404, 'That person was not found', 'not_found');
     }
     const { rows: folders } = await this.db.query(
       `select f.id, f.name, f.emoji, f.color,
-              (select count(*)::int from posts p where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted) as count
+              (select count(*)::int from posts p where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted) as count,
+              (select max(p.updated_at) from posts p where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted) as changed_at,
+              (select count(*)::int from folder_follows ff where ff.owner_id = pf.owner_id and ff.folder_id = pf.folder_id) as followers,
+              exists (select 1 from folder_follows ff where ff.owner_id = pf.owner_id and ff.folder_id = pf.folder_id and ff.follower_id = $2) as following,
+              exists (select 1 from folder_members fm where fm.owner_id = pf.owner_id and fm.folder_id = pf.folder_id and fm.member_id = $2) as shared,
+              array(select p.thumbnail_url from posts p
+                    where p.user_id = f.user_id and p.folder_id = f.id and not p.deleted and p.thumbnail_url is not null
+                    order by p.created_at desc limit 4) as covers
        from public_folders pf join folders f on f.user_id = pf.owner_id and f.id = pf.folder_id and not f.deleted
        where pf.owner_id = $1 order by pf.published_at desc limit 50`,
-      [other],
+      [other, user.id],
     );
     const { rows: n } = await this.db.query(`select count(*)::int as n from friendships where user_id = $1 and state = 'friends'`, [other]);
     return {
@@ -129,7 +136,8 @@ export class Social {
         bio: rows[0].bio ?? '',
         state: other === user.id ? 'self' : await this.state(user.id, other),
         friends: n[0].n,
-        publicFolders: folders,
+        joinedAt: rows[0].created_at,
+        publicFolders: folders.map(({ changed_at, covers, ...f }) => ({ ...f, covers: covers ?? [], changedAt: changed_at })),
       },
     };
   }
