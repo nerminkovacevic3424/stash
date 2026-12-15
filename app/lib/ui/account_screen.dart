@@ -6,11 +6,11 @@ import '../services/api.dart';
 import '../services/auth.dart';
 import '../services/reminders.dart';
 import '../services/sounds.dart';
-import 'package:image_picker/image_picker.dart';
 
 import 'dialogs.dart';
 import 'qr_scan_screen.dart';
 import 'social/common.dart';
+import 'social/profile_screen.dart';
 import 'auth_screens.dart';
 import 'theme.dart';
 
@@ -185,7 +185,8 @@ class _NotificationsSectionState extends State<_NotificationsSection> with Widge
   }
 }
 
-/// Profile, sync status, password, sign out and delete account. A guest is
+/// Account, sync status, password, sign out and delete account. Photo,
+/// name, username and bio are edited on the profile page. A guest is
 /// offered an account instead.
 class _AccountSection extends StatelessWidget {
   const _AccountSection({required this.store});
@@ -194,94 +195,6 @@ class _AccountSection extends StatelessWidget {
 
   void _snack(BuildContext context, String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
-
-  Future<void> _editName(BuildContext context, AuthUser user) async {
-    final name = await promptText(
-      context,
-      title: 'Your name',
-      hint: 'Name',
-      initial: user.name,
-      capitalization: TextCapitalization.words,
-    );
-    if (name == null || name.trim().isEmpty) return;
-    try {
-      await auth.updateName(name);
-    } on AuthError catch (e) {
-      if (context.mounted) _snack(context, e.message);
-    }
-  }
-
-  Future<void> _editBio(BuildContext context, AuthUser user) async {
-    final bio = await promptText(
-      context,
-      title: 'Bio',
-      message: 'A few words about you and what you save. Friends see it on your profile. Up to 160 characters.',
-      hint: 'e.g. Pasta, trains and slow travel',
-      initial: user.bio,
-      maxLines: 3,
-      allowEmpty: true,
-    );
-    if (bio == null) return;
-    try {
-      await auth.updateBio(bio);
-    } on AuthError catch (e) {
-      if (context.mounted) _snack(context, e.message);
-    }
-  }
-
-  Future<void> _photo(BuildContext context, AuthUser user) async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('Choose a photo'),
-              onTap: () => Navigator.pop(context, 'gallery'),
-            ),
-            if (!kIsWeb)
-              ListTile(
-                leading: const Icon(Icons.photo_camera_outlined),
-                title: const Text('Take a photo'),
-                onTap: () => Navigator.pop(context, 'camera'),
-              ),
-            if (user.avatar != null)
-              ListTile(
-                leading: Icon(Icons.delete_outline_rounded, color: Theme.of(context).colorScheme.error),
-                title: Text('Remove photo', style: TextStyle(color: Theme.of(context).colorScheme.error)),
-                onTap: () => Navigator.pop(context, 'remove'),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (choice == null) return;
-    try {
-      if (choice == 'remove') {
-        await auth.removePhoto();
-        if (context.mounted) _snack(context, 'Photo removed');
-        return;
-      }
-      // Made small on the phone: a profile photo never needs more.
-      final file = await ImagePicker().pickImage(
-        source: choice == 'camera' ? ImageSource.camera : ImageSource.gallery,
-        maxWidth: 512,
-        maxHeight: 512,
-        imageQuality: 85,
-        preferredCameraDevice: CameraDevice.front,
-      );
-      if (file == null) return;
-      await auth.setPhoto(await file.readAsBytes());
-      if (context.mounted) _snack(context, 'Profile photo saved');
-    } on AuthError catch (e) {
-      if (context.mounted) _snack(context, e.message);
-    } catch (_) {
-      if (context.mounted) _snack(context, 'That photo could not be used. Try another one.');
-    }
-  }
 
   Future<void> _changePassword(BuildContext context) async {
     final changed = await showDialog<bool>(
@@ -403,32 +316,7 @@ class _AccountSection extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
               child: Row(
                 children: [
-                  Semantics(
-                    button: true,
-                    label: user.avatar == null ? 'Add a profile photo' : 'Change profile photo',
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: () => _photo(context, user),
-                      child: Stack(
-                        children: [
-                          ExcludeSemantics(child: MyAvatar(store: store, size: 60)),
-                          Positioned(
-                            right: -2,
-                            bottom: -2,
-                            child: Container(
-                              padding: const EdgeInsets.all(4),
-                              decoration: BoxDecoration(
-                                color: scheme.primary,
-                                shape: BoxShape.circle,
-                                border: Border.all(color: scheme.surfaceContainerLow, width: 2),
-                              ),
-                              child: Icon(Icons.photo_camera_rounded, size: 13, color: scheme.onPrimary),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+                  MyAvatar(store: store, size: 60),
                   const SizedBox(width: 16),
                   Expanded(
                     child: Column(
@@ -481,12 +369,10 @@ class _AccountSection extends StatelessWidget {
                   ],
                 ),
               ),
-            row(Icons.badge_outlined, 'Name', () => _editName(context, user), value: user.name),
             row(
-              Icons.notes_rounded,
-              'Bio',
-              () => _editBio(context, user),
-              value: user.bio.isEmpty ? 'Add' : (user.bio.length > 18 ? '${user.bio.substring(0, 18).trim()}…' : user.bio),
+              Icons.person_outline_rounded,
+              'Edit profile',
+              () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ProfileScreen(store: store))),
             ),
             if (!kIsWeb)
               row(

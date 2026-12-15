@@ -63,6 +63,26 @@ class Profile {
   List<Map<String, dynamic>> get publicFolders => [
     for (final f in (json['publicFolders'] as List? ?? const [])) f as Map<String, dynamic>,
   ];
+  List<ProfileFolder> get folders => [for (final f in publicFolders) ProfileFolder(f)];
+  DateTime? get joinedAt => DateTime.tryParse(json['joinedAt'] as String? ?? '')?.toLocal();
+}
+
+/// A public folder on someone's profile. Covers and followers come from newer servers.
+class ProfileFolder {
+  ProfileFolder(this.json);
+  final Map<String, dynamic> json;
+  String get id => json['id'] as String;
+  String get name => json['name'] as String? ?? 'Folder';
+  String get emoji => json['emoji'] as String? ?? '📁';
+  int get color => (json['color'] as num?)?.toInt() ?? 0;
+  int get count => (json['count'] as num?)?.toInt() ?? 0;
+  int get followers => (json['followers'] as num?)?.toInt() ?? 0;
+  bool get following => json['following'] == true;
+  bool get shared => json['shared'] == true;
+  List<String> get covers => [
+    for (final c in (json['covers'] as List? ?? const []))
+      if (c is String && c.startsWith('http')) c,
+  ];
 }
 
 /// A post or folder sent in a chat.
@@ -831,3 +851,6 @@ class Social extends ChangeNotifier {
 String? inviteCodeIn(String? text) => RegExp(r'/invite/([A-Za-z0-9]{6,40})').firstMatch(text ?? '')?.group(1);
 
 String inviteLinkFor(String code) => 'https://swoopsy.space/invite/$code';
+
+/// Opens someone's profile on the website.
+String profileLinkFor(String userId) => 'https://www.swoopsy.space/u/$userId';

@@ -22,7 +22,6 @@ import 'theme.dart';
 import 'widgets.dart';
 import 'wide_shell.dart';
 import '../services/social.dart' show inviteCodeIn;
-import 'social/chats_screen.dart';
 import 'social/friends_screen.dart';
 import 'social/shared_screens.dart';
 
@@ -32,49 +31,6 @@ class HomeScreen extends StatelessWidget {
 
   void _push(BuildContext context, Widget screen) =>
       Navigator.push(context, MaterialPageRoute<void>(builder: (_) => screen));
-
-  Future<void> _folderActions(BuildContext context, Folder folder) async {
-    if (folder.isUnsorted) return;
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SheetHeader(
-              title: '${folder.emoji}  ${folder.name}',
-              subtitle: '${folder.count} ${folder.count == 1 ? 'post' : 'posts'}',
-            ),
-            ListTile(
-              leading: const Icon(Icons.edit_outlined),
-              title: const Text('Rename, emoji and color'),
-              onTap: () => Navigator.pop(context, 'edit'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.swap_vert_rounded),
-              title: const Text('Reorder folders'),
-              onTap: () => Navigator.pop(context, 'reorder'),
-            ),
-            ListTile(
-              leading: Icon(Icons.delete_outline_rounded, color: Theme.of(context).colorScheme.error),
-              title: Text('Delete folder', style: TextStyle(color: Theme.of(context).colorScheme.error)),
-              onTap: () => Navigator.pop(context, 'delete'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (!context.mounted) return;
-    switch (action) {
-      case 'edit':
-        await editFolderFlow(context, store, folder);
-      case 'reorder':
-        _push(context, ReorderScreen(store: store));
-      case 'delete':
-        await deleteFolderFlow(context, store, folder);
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -164,19 +120,6 @@ class HomeScreen extends StatelessWidget {
                             icon: const Icon(Icons.search_rounded),
                             onPressed: () => _push(context, SearchScreen(store: store)),
                           ),
-                          if (store.auth.hasAccount)
-                            ListenableBuilder(
-                              listenable: store.social,
-                              builder: (context, _) => IconButton(
-                                tooltip: 'Chats',
-                                icon: Badge(
-                                  isLabelVisible: store.social.unread > 0,
-                                  label: Text('${store.social.unread}'),
-                                  child: const Icon(Icons.chat_bubble_outline_rounded),
-                                ),
-                                onPressed: () => _push(context, ChatsScreen(store: store)),
-                              ),
-                            ),
                         ],
                       ),
                     ),
@@ -271,11 +214,11 @@ class HomeScreen extends StatelessWidget {
                         ),
                         itemCount: visible.length + 1,
                         itemBuilder: (context, i) => i == visible.length
-                            ? _NewFolderTile(onTap: () => createFolderFlow(context, store))
-                            : _FolderTile(
+                            ? NewFolderTile(onTap: () => createFolderFlow(context, store))
+                            : FolderTile(
                                 folder: visible[i],
                                 onTap: () => _push(context, FolderScreen(store: store, folderId: visible[i].id)),
-                                onLongPress: () => _folderActions(context, visible[i]),
+                                onLongPress: () => folderActions(context, store, visible[i]),
                               ),
                       ),
                     ),
@@ -335,6 +278,50 @@ class HomeScreen extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// Rename, reorder or delete a folder (a long press on its tile).
+Future<void> folderActions(BuildContext context, Store store, Folder folder) async {
+  if (folder.isUnsorted) return;
+  final action = await showModalBottomSheet<String>(
+    context: context,
+    builder: (context) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SheetHeader(
+            title: '${folder.emoji}  ${folder.name}',
+            subtitle: '${folder.count} ${folder.count == 1 ? 'post' : 'posts'}',
+          ),
+          ListTile(
+            leading: const Icon(Icons.edit_outlined),
+            title: const Text('Rename, emoji and color'),
+            onTap: () => Navigator.pop(context, 'edit'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.swap_vert_rounded),
+            title: const Text('Reorder folders'),
+            onTap: () => Navigator.pop(context, 'reorder'),
+          ),
+          ListTile(
+            leading: Icon(Icons.delete_outline_rounded, color: Theme.of(context).colorScheme.error),
+            title: Text('Delete folder', style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            onTap: () => Navigator.pop(context, 'delete'),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (!context.mounted) return;
+  switch (action) {
+    case 'edit':
+      await editFolderFlow(context, store, folder);
+    case 'reorder':
+      await Navigator.push(context, MaterialPageRoute<void>(builder: (_) => ReorderScreen(store: store)));
+    case 'delete':
+      await deleteFolderFlow(context, store, folder);
   }
 }
 
@@ -661,11 +648,14 @@ class _RecentTile extends StatelessWidget {
 
 /// A folder as the website shows it: a bordered card with the newest
 /// thumbnails on top, the emoji badge, the name and the count.
-class _FolderTile extends StatelessWidget {
-  const _FolderTile({required this.folder, required this.onTap, required this.onLongPress});
+class FolderTile extends StatelessWidget {
+  const FolderTile({super.key, required this.folder, required this.onTap, required this.onLongPress, this.badge});
   final Folder folder;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
+
+  /// A small mark in the corner, such as a globe for a public folder.
+  final IconData? badge;
 
   @override
   Widget build(BuildContext context) {
@@ -690,6 +680,16 @@ class _FolderTile extends StatelessWidget {
                   fit: StackFit.expand,
                   children: [
                     _Cover(folder: folder),
+                    if (badge != null)
+                      Positioned(
+                        right: 8,
+                        top: 8,
+                        child: Container(
+                          padding: const EdgeInsets.all(5),
+                          decoration: BoxDecoration(color: p.surface, shape: BoxShape.circle, border: Border.all(color: p.border)),
+                          child: Icon(badge, size: 14, color: p.text2),
+                        ),
+                      ),
                     if (folder.covers.isNotEmpty)
                       Positioned(
                         left: 10,
@@ -736,8 +736,8 @@ class _FolderTile extends StatelessWidget {
 }
 
 /// The dashed "New folder" tile at the end of the grid.
-class _NewFolderTile extends StatelessWidget {
-  const _NewFolderTile({required this.onTap});
+class NewFolderTile extends StatelessWidget {
+  const NewFolderTile({super.key, required this.onTap});
   final VoidCallback onTap;
 
   @override
