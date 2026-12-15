@@ -33,7 +33,8 @@ export const mediaPath = (id) => `/v1/chat/media/${id}`;
 
 /** Photos, videos and GIF files for chats, kept in the database in pieces. */
 export class ChatMedia {
-  constructor(db) {
+  constructor(db, cipher) {
+    this.cipher = cipher;
     this.db = db;
   }
 
@@ -55,7 +56,14 @@ export class ChatMedia {
         const buf = Buffer.concat(pending, pendingSize);
         const piece = buf.subarray(0, Math.min(CHUNK, buf.length));
         const rest = buf.subarray(piece.length);
-        await this.db.query(`insert into chat_media_chunks (media_id, n, data) values ($1, $2, $3)`, [id, n++, piece]);
+        // Each piece is encrypted on its own, so a part of a video can be read without the rest.
+        await this.db.query(`insert into chat_media_chunks (media_id, n, data, enc) values ($1, $2, $3, $4)`, [
+          id,
+          n,
+          this.cipher.bytes(piece, `${id}:${n}`),
+          this.cipher.on,
+        ]);
+        n++;
         pending = rest.length ? [Buffer.from(rest)] : [];
         pendingSize = rest.length;
       }
@@ -114,14 +122,33 @@ export class ChatMedia {
     for (let from = first; from <= last; from += 8) {
       const to = Math.min(last, from + 7);
       const { rows } = await this.db.query(
-        `select n, data from chat_media_chunks where media_id = $1 and n between $2 and $3 order by n`,
+        `select n, data, enc from chat_media_chunks where media_id = $1 and n between $2 and $3 order by n`,
         [id, from, to],
       );
       for (const r of rows) {
+        const data = r.enc ? this.cipher.openBytes(r.data, `${id}:${r.n}`) : r.data;
         const offset = r.n * CHUNK;
         const a = Math.max(0, start - offset);
-        const b = Math.min(r.data.length, end - offset + 1);
-        if (b > a) yield r.data.subarray(a, b);
+        const b = Math.min(data.length, end - offset + 1);
+        if (b > a) yield data.subarray(a, b);
+      }
+    }
+  }
+
+  /** Encrypts file pieces stored before the key was set. Returns how many. */
+  async encryptExisting({ batch = 16 } = {}) {
+    if (!this.cipher.on) return 0;
+    let done = 0;
+    for (;;) {
+      const { rows } = await this.db.query(`select media_id, n, data from chat_media_chunks where not enc limit $1`, [batch]);
+      if (!rows.length) return done;
+      for (const r of rows) {
+        await this.db.query(`update chat_media_chunks set data = $3, enc = true where media_id = $1 and n = $2 and not enc`, [
+          r.media_id,
+          r.n,
+          this.cipher.bytes(r.data, `${r.media_id}:${r.n}`),
+        ]);
+        done++;
       }
     }
   }

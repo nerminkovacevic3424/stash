@@ -656,6 +656,72 @@ test('photos, videos and GIFs in chats', { skip }, async () => {
   assert.deepEqual(await ok('/v1/chat/gifs', { token: ana.token, body: { query: 'cats' } }), { enabled: false, gifs: [] });
 });
 
+test('messages and files are stored encrypted when a key is set', { skip }, async () => {
+  const on = server.chat.cipher.on;
+  const { conversation } = await ok('/v1/chat/direct', { token: ana.token, body: { userId: ben.id } });
+  const sent = await ok('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: 'Secret pasta recipe https://example.org/x' } });
+  await Promise.all(server.chat.pending);
+  const raw = async (id) => (await db.query(`select body, attachment, preview from messages where id = $1`, [id])).rows[0];
+  let r = await raw(sent.message.id);
+  if (on) {
+    assert.match(r.body, /^enc1:/);
+    assert.ok(!r.body.includes('pasta'));
+    assert.equal(typeof r.preview, 'string');
+    assert.match(r.preview, /^enc1:/);
+  } else {
+    assert.equal(r.body, 'Secret pasta recipe https://example.org/x');
+  }
+  // Read back as normal, preview included.
+  const page = await ok('/v1/chat/messages', { token: ben.token, body: { conversationId: conversation.id } });
+  const back = page.messages.find((m) => m.id === sent.message.id);
+  assert.equal(back.text, 'Secret pasta recipe https://example.org/x');
+  assert.equal(back.preview.title, 'Pasta night');
+
+  // A file: stored pieces don't contain the bytes; it still downloads and seeks.
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(700 * 1024, 7), Buffer.from('MARKER-BYTES')]);
+  const up = await (await fetch(`${base}/v1/chat/upload?conversationId=${conversation.id}`, { method: 'POST', headers: { authorization: `Bearer ${ana.token}` }, body: jpeg })).json();
+  const media = await ok('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, attachment: { type: 'media', items: [{ id: up.media.id }] } } });
+  const pieces = (await db.query(`select data, enc from chat_media_chunks where media_id = $1 order by n`, [up.media.id])).rows;
+  assert.equal(pieces.length, 2);
+  for (const p of pieces) assert.equal(p.enc, on);
+  assert.equal(pieces[1].data.includes(Buffer.from('MARKER-BYTES')), !on);
+  r = await raw(media.message.id);
+  if (on) assert.equal(typeof r.attachment, 'string');
+  const url = base + media.message.attachment.items[0].url;
+  assert.deepEqual(Buffer.from(await (await fetch(url)).arrayBuffer()), jpeg);
+  const part = await fetch(url, { headers: { range: `bytes=${jpeg.length - 12}-` } });
+  assert.equal(part.status, 206);
+  assert.equal(Buffer.from(await part.arrayBuffer()).toString(), 'MARKER-BYTES');
+
+  // Replies quote the encrypted message in the clear for the reader.
+  const reply = await ok('/v1/chat/send', { token: ben.token, body: { conversationId: conversation.id, text: 'Yes', replyTo: sent.message.id } });
+  assert.equal(reply.message.replyTo.text, 'Secret pasta recipe https://example.org/x');
+
+  // Messages from before the key: encrypted in the background, still readable.
+  const { rows: [old] } = await db.query(
+    `insert into messages (conversation_id, sender_id, kind, body, attachment, preview) values ($1, $2, 'post', 'Old plain text', $3, $4) returning id`,
+    [conversation.id, ana.id, JSON.stringify({ type: 'post', title: 'Old post' }), JSON.stringify({ title: 'Old preview' })],
+  );
+  await db.query(`update chat_media_chunks set data = $2, enc = false where media_id = $1 and n = 0`, [up.media.id, jpeg.subarray(0, 512 * 1024)]);
+  const done = await server.chat.encryptExisting();
+  r = await raw(old.id);
+  if (on) {
+    assert.ok(done.messages >= 1 && done.pieces >= 1);
+    assert.match(r.body, /^enc1:/);
+    assert.match(r.attachment, /^enc1:/);
+    assert.match(r.preview, /^enc1:/);
+    assert.equal((await server.chat.encryptExisting()).messages, 0); // nothing left
+  } else {
+    assert.deepEqual(done, { messages: 0, pieces: 0 });
+  }
+  const again = await ok('/v1/chat/messages', { token: ben.token, body: { conversationId: conversation.id } });
+  const o = again.messages.find((m) => m.id === old.id);
+  assert.equal(o.text, 'Old plain text');
+  assert.equal(o.attachment.title, 'Old post');
+  assert.equal(o.preview.title, 'Old preview');
+  assert.deepEqual(Buffer.from(await (await fetch(url)).arrayBuffer()), jpeg);
+});
+
 test('events need a valid sign-in; deleting an account cleans up', { skip }, async () => {
   assert.equal((await fetch(`${base}/v1/events`)).status, 401);
   assert.equal((await fetch(`${base}/v1/events`, { headers: { authorization: 'Bearer nope' } })).status, 401);
