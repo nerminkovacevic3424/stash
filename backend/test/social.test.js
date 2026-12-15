@@ -520,6 +520,42 @@ test('reactions on messages', { skip }, async () => {
   await anaLive.close();
 });
 
+test('replying to a message', { skip }, async () => {
+  const { conversation } = await ok('/v1/chat/direct', { token: ana.token, body: { userId: ben.id } });
+  const first = await ok('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: 'Pizza or tacos?', clientId: 'c-q1' } });
+  const qid = first.message.id;
+  assert.equal(first.message.replyTo, null);
+
+  const r = await ok('/v1/chat/send', { token: ben.token, body: { conversationId: conversation.id, text: 'Tacos!', replyTo: qid, clientId: 'c-r1' } });
+  assert.equal(r.message.replyTo.id, qid);
+  assert.equal(r.message.replyTo.text, 'Pizza or tacos?');
+  assert.equal(r.message.replyTo.sender.id, ana.id);
+  assert.equal(r.message.replyTo.deleted, false);
+  // A retry returns the same reply.
+  const again = await ok('/v1/chat/send', { token: ben.token, body: { conversationId: conversation.id, text: 'Tacos!', replyTo: qid, clientId: 'c-r1' } });
+  assert.equal(again.message.id, r.message.id);
+
+  // Not to messages of other chats, unknown ones or system lines.
+  const { conversation: other } = await ok('/v1/chat/direct', { token: ana.token, body: { userId: cid.id } }).catch(() => ({ conversation: null }));
+  if (other) {
+    const o = await ok('/v1/chat/send', { token: ana.token, body: { conversationId: other.id, text: 'elsewhere' } });
+    assert.equal((await call('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: 'x', replyTo: o.message.id } })).status, 422);
+  }
+  assert.equal((await call('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: 'x', replyTo: 999999 } })).status, 422);
+  assert.equal((await call('/v1/chat/send', { token: ana.token, body: { conversationId: conversation.id, text: 'x', replyTo: 'nope' } })).status, 422);
+
+  // The quote follows the original: deleted shows as deleted, with nothing of it left.
+  await ok('/v1/chat/delete', { token: ana.token, body: { messageId: qid } });
+  const page = await ok('/v1/chat/messages', { token: ben.token, body: { conversationId: conversation.id } });
+  const reply = page.messages.find((m) => m.id === r.message.id);
+  assert.deepEqual({ ...reply.replyTo, sender: undefined }, { id: qid, kind: 'text', text: '', attachment: null, deleted: true, sender: undefined });
+  assert.equal((await call('/v1/chat/send', { token: ben.token, body: { conversationId: conversation.id, text: 'x', replyTo: qid } })).status, 422);
+  // A deleted reply shows no quote.
+  await ok('/v1/chat/delete', { token: ben.token, body: { messageId: r.message.id } });
+  const after = await ok('/v1/chat/messages', { token: ben.token, body: { conversationId: conversation.id } });
+  assert.equal(after.messages.find((m) => m.id === r.message.id).replyTo, null);
+});
+
 test('photos, videos and GIFs in chats', { skip }, async () => {
   const { conversation } = await ok('/v1/chat/direct', { token: ana.token, body: { userId: ben.id } });
   const upload = (token, bytes, conversationId = conversation.id) =>
