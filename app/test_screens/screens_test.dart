@@ -34,7 +34,7 @@ import 'package:stash/ui/theme.dart';
 import 'package:stash/ui/widgets.dart';
 import 'package:stash/ui/wide_shell.dart';
 import 'package:stash/ui/post_card.dart';
-import 'package:stash/services/social.dart' show Gif, LinkPreview, MediaItem, Reaction, Receipt;
+import 'package:stash/services/social.dart' show Attachment, Gif, LinkPreview, MediaItem, Person, Reaction, Receipt, ReplyTo;
 import 'package:stash/ui/social/chats_screen.dart' show LinkPreviewCard, LinkText, Ticks;
 import 'package:stash/ui/social/chat_media.dart';
 import 'package:stash/ui/social/common.dart' show showProfile;
@@ -968,6 +968,71 @@ void main() {
           StagedMedia(kind: 'image', length: beach.length, open: () => Stream.value(beach), bytes: beach, width: 300, height: 200),
           StagedMedia(kind: 'video', length: 1, open: () => const Stream.empty(), bytes: park, duration: 12),
         ], onRemove: (_) {}),
+      );
+    });
+  });
+
+  testWidgets('chat replies', (t) async {
+    await shot(t, 'chat_replies', (_, store) async {
+      final me = store.social.me;
+      const ana = Person(id: 'ana', name: 'Ana Lee', username: 'ana');
+      final mePerson = Person(id: me, name: 'You', username: null);
+      final pasta = await picture(const Color(0xFFFFD60A), const Color(0xFFFF453A), 240, 240);
+      Widget bubble(bool mine, String text) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: mine ? const Color(0xFF5B5BD6) : const Color(0xFFECECF1),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Text(text, style: TextStyle(color: mine ? Colors.white : Colors.black87, fontSize: 15)),
+      );
+      Widget reply(bool mine, ReplyTo q, String text) => Align(
+        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Column(
+            crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+            children: [QuoteBox(quote: q, me: me, onTap: () {}), const SizedBox(height: 3), bubble(mine, text)],
+          ),
+        ),
+      );
+      return Scaffold(
+        appBar: AppBar(title: const Text('Ana Lee')),
+        body: ListView(
+          padding: const EdgeInsets.all(12),
+          children: [
+            reply(
+              true,
+              const ReplyTo(id: 1, sender: ana, kind: 'text', text: 'Pizza or tacos tonight? I can pick some up on the way home', attachment: null, deleted: false),
+              'Tacos! 🌮',
+            ),
+            reply(
+              false,
+              ReplyTo(
+                id: 2,
+                sender: mePerson,
+                kind: 'media',
+                text: '',
+                attachment: Attachment({
+                  'type': 'media',
+                  'items': [
+                    {'kind': 'image', 'url': '', '_bytes': pasta},
+                  ],
+                }),
+                deleted: false,
+              ),
+              'That looks amazing',
+            ),
+            reply(false, const ReplyTo(id: 3, sender: ana, kind: 'text', text: '', attachment: null, deleted: true), 'Never mind 😅'),
+          ],
+        ),
+        bottomNavigationBar: SafeArea(
+          child: ReplyBar(
+            quote: const ReplyTo(id: 1, sender: ana, kind: 'text', text: 'Pizza or tacos tonight?', attachment: null, deleted: false),
+            me: me,
+            onClose: () {},
+          ),
+        ),
       );
     });
   });
