@@ -37,6 +37,8 @@ import 'package:stash/ui/post_card.dart';
 import 'package:stash/services/social.dart' show LinkPreview, Receipt;
 import 'package:stash/ui/social/chats_screen.dart' show LinkPreviewCard, LinkText, Ticks;
 import 'package:stash/ui/social/common.dart' show showProfile;
+import 'package:stash/ui/social/profile_screen.dart' show ProfileScreen;
+import 'package:stash/ui/main_shell.dart' show MainShell;
 
 class _Painted extends ImageProvider<_Painted> {
   const _Painted(this.image);
@@ -104,6 +106,23 @@ class _FakeApi extends Api {
         },
       };
     }
+    if (path == '/v1/social/profile' && body?['userId'] == '00000000-0000-4000-8000-000000000001') {
+      return {
+        'profile': {
+          'id': '00000000-0000-4000-8000-000000000001',
+          'name': 'Nermin',
+          'username': 'nermin',
+          'avatar': null,
+          'bio': 'Recipes, travel and workouts I keep meaning to try.',
+          'state': 'self',
+          'friends': 8,
+          'joinedAt': '2025-03-14T10:00:00Z',
+          'publicFolders': [
+            {'id': 'p1', 'name': 'Recipes', 'emoji': '🍳', 'color': 1, 'count': 4, 'followers': 3, 'covers': ['https://img/1', 'https://img/2', 'https://img/3']},
+          ],
+        },
+      };
+    }
     if (path == '/v1/social/profile') {
       return {
         'profile': {
@@ -112,11 +131,13 @@ class _FakeApi extends Api {
           'username': 'ana',
           'avatar': null,
           'bio': 'Weeknight dinners, city breaks and the odd 10k. Send me your best pasta.',
-          'state': 'friends',
+          'state': body?['userId'] == '00000000-0000-4000-8000-000000000003' ? 'none' : 'friends',
           'friends': 12,
+          'joinedAt': '2024-11-02T10:00:00Z',
           'publicFolders': [
-            {'id': 'f1', 'name': 'Pasta night', 'emoji': '🍝', 'color': 2, 'count': 14},
-            {'id': 'f2', 'name': 'Weekend trips along the Adriatic coast with the whole family', 'emoji': '🚗', 'color': 5, 'count': 31},
+            {'id': 'f1', 'name': 'Pasta night', 'emoji': '🍝', 'color': 2, 'count': 14, 'followers': 5, 'following': true, 'covers': ['https://img/4', 'https://img/5', 'https://img/6']},
+            {'id': 'f2', 'name': 'Weekend trips along the Adriatic coast with the whole family', 'emoji': '🚗', 'color': 5, 'count': 31, 'followers': 0, 'covers': []},
+            {'id': 'f3', 'name': 'Running', 'emoji': '🏃', 'color': 3, 'count': 6, 'followers': 1, 'covers': ['https://img/7']},
           ],
         },
       };
@@ -753,6 +774,65 @@ void main() {
         ),
       );
     }, after: () => t.tap(find.text('Open profile')));
+  });
+
+  testWidgets('profile of a stranger', (t) async {
+    await shot(
+      t,
+      'profile_stranger',
+      (repo, store) async {
+        final s = _withApi(store, repo);
+        await s.auth.signUp(name: 'Nermin', email: 'nermin@example.com', password: 'secret1');
+        return ProfileScreen(store: s, userId: '00000000-0000-4000-8000-000000000003');
+      },
+    );
+  });
+
+  testWidgets('own profile tab', (t) async {
+    await shot(t, 'profile_own', (repo, store) async {
+      final s = _withApi(store, repo);
+      await s.auth.signUp(name: 'Nermin', email: 'nermin@example.com', password: 'secret1');
+      return MainShell(store: s);
+    }, after: () => t.tap(find.text('Profile')));
+  });
+
+  testWidgets('own profile, all folders', (t) async {
+    await shot(t, 'profile_own_all', (repo, store) async {
+      final s = _withApi(store, repo);
+      await s.auth.signUp(name: 'Nermin', email: 'nermin@example.com', password: 'secret1');
+      return MainShell(store: s);
+    }, after: () async {
+      await t.tap(find.text('Profile'));
+      for (var i = 0; i < 3; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+        await t.pump(const Duration(milliseconds: 300));
+      }
+      await t.tap(find.textContaining('All folders'));
+    });
+  });
+
+  testWidgets('edit profile', (t) async {
+    await shot(t, 'profile_edit', (repo, store) async {
+      final s = _withApi(store, repo);
+      await s.auth.signUp(name: 'Nermin', email: 'nermin@example.com', password: 'secret1');
+      return ProfileScreen(store: s);
+    }, after: () => t.tap(find.text('Edit profile')));
+  });
+
+  testWidgets('bottom bar', (t) async {
+    await shot(t, 'tabs_home', (repo, store) async {
+      final s = _withApi(store, repo);
+      await s.auth.signUp(name: 'Nermin', email: 'nermin@example.com', password: 'secret1');
+      return MainShell(store: s);
+    });
+  });
+
+  testWidgets('folders tab', (t) async {
+    await shot(t, 'tabs_folders', (repo, store) async {
+      final s = _withApi(store, repo);
+      await s.auth.signUp(name: 'Nermin', email: 'nermin@example.com', password: 'secret1');
+      return MainShell(store: s);
+    }, after: () => t.tap(find.text('Folders').last));
   });
 
   testWidgets('chat links', (t) async {

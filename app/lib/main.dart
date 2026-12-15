@@ -11,7 +11,7 @@ import 'services/reminders.dart';
 import 'services/sounds.dart';
 import 'share/share_sheet.dart';
 import 'ui/auth_screens.dart';
-import 'ui/home_screen.dart';
+import 'ui/main_shell.dart';
 import 'ui/onboarding_screen.dart';
 import 'ui/post_details.dart';
 import 'ui/social/chats_screen.dart';
@@ -201,7 +201,7 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
             },
           )
         : store.auth.signedIn
-        ? HomeScreen(store: store)
+        ? MainShell(store: store)
         : SignInScreen(auth: store.auth),
   );
 }
