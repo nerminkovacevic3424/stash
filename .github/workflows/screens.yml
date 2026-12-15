@@ -36,7 +36,7 @@ jobs:
         # Also posted as notes on the run's summary page, which anyone can read.
         run: |
           grep -E "\[E\]|EXCEPTION|The following|Expected|Actual|overflowed|Some tests failed" -A3 ../shots.log | head -80 || true
-          grep -E "Error: |error:|\[E\]|overflowed|Some tests failed" ../shots.log | head -20 | while IFS= read -r line; do echo "::warning title=Screens::$line"; done || true
+          grep -E "Error: |error:|\[E\]|overflowed|Some tests failed|The following|Expected|Actual|was thrown|Exception" -A2 ../shots.log | grep -v "^--$" | head -40 | while IFS= read -r line; do echo "::warning title=Screens::$line"; done || true
       - name: Commit pictures
         run: |
           git config user.name "github-actions[bot]"
