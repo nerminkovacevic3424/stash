@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../services/social.dart';
@@ -756,4 +757,226 @@ class StagedTray extends StatelessWidget {
       },
     ),
   );
+}
+
+/// "📷 Photo", "🎥 Video", "GIF", "📷 3 photos", then the caption.
+String mediaSummary(List<MediaItem> items, String caption) {
+  final videos = items.where((i) => i.isVideo).length;
+  final gifs = items.where((i) => i.kind == 'gif').length;
+  final photos = items.length - videos - gifs;
+  final String what;
+  if (items.length == 1) {
+    what = videos == 1 ? '🎥 Video' : (gifs == 1 ? 'GIF' : '📷 Photo');
+  } else if (videos == items.length) {
+    what = '🎥 ${items.length} videos';
+  } else if (photos == items.length) {
+    what = '📷 ${items.length} photos';
+  } else if (gifs == items.length) {
+    what = '${items.length} GIFs';
+  } else {
+    what = '📎 ${items.length} photos and videos';
+  }
+  return caption.trim().isEmpty ? what : '$what: ${caption.trim()}';
+}
+
+/// What the answered message is, in a few words.
+String quoteText(ReplyTo q) {
+  if (q.deleted) return 'Message deleted';
+  final media = q.attachment?.media ?? const <MediaItem>[];
+  if (media.isNotEmpty) return mediaSummary(media, q.text);
+  if (q.kind == 'post') return 'A post';
+  if (q.kind == 'folder') return 'A folder';
+  return q.text.isEmpty ? 'Message' : q.text;
+}
+
+String _quoteWho(ReplyTo q, String me) => q.sender?.id == me ? 'You' : (q.sender?.displayName ?? 'Someone');
+
+/// The first picture of the answered message, small.
+Widget? _quoteThumb(ReplyTo q) {
+  if (q.deleted) return null;
+  final media = q.attachment?.media ?? const <MediaItem>[];
+  if (media.isEmpty) return null;
+  return ClipRRect(
+    borderRadius: BorderRadius.circular(6),
+    child: SizedBox(width: 36, height: 36, child: MediaThumb(item: media.first)),
+  );
+}
+
+/// The answered message, shown above a reply. Tap to go to it.
+class QuoteBox extends StatelessWidget {
+  const QuoteBox({super.key, required this.quote, required this.me, this.onTap});
+  final ReplyTo quote;
+  final String me;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final thumb = _quoteThumb(quote);
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 160),
+      child: Material(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Container(
+            decoration: BoxDecoration(border: Border(left: BorderSide(color: scheme.primary, width: 3))),
+            padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _quoteWho(quote, me),
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: scheme.primary),
+                      ),
+                      Text(
+                        quoteText(quote),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: quote.deleted ? scheme.outline : scheme.onSurfaceVariant,
+                          fontStyle: quote.deleted ? FontStyle.italic : null,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (thumb != null) ...[const SizedBox(width: 8), thumb],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// "Replying to Ana" over the message box, with a button to cancel.
+class ReplyBar extends StatelessWidget {
+  const ReplyBar({super.key, required this.quote, required this.me, required this.onClose});
+  final ReplyTo quote;
+  final String me;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final thumb = _quoteThumb(quote);
+    final who = quote.sender?.id == me ? 'yourself' : (quote.sender?.displayName ?? 'someone');
+    return Container(
+      margin: const EdgeInsets.fromLTRB(12, 8, 4, 0),
+      padding: const EdgeInsets.only(left: 10),
+      decoration: BoxDecoration(border: Border(left: BorderSide(color: scheme.primary, width: 3))),
+      child: Row(
+        children: [
+          Icon(Icons.reply_rounded, size: 18, color: scheme.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Replying to $who',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: scheme.primary),
+                ),
+                Text(
+                  quoteText(quote),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
+          if (thumb != null) ...[const SizedBox(width: 8), thumb],
+          IconButton(tooltip: 'Cancel reply', icon: const Icon(Icons.close_rounded, size: 20), onPressed: onClose),
+        ],
+      ),
+    );
+  }
+}
+
+/// Drag a message to the right to answer it, like other chat apps.
+class SwipeToReply extends StatefulWidget {
+  const SwipeToReply({super.key, required this.enabled, required this.onReply, required this.child});
+  final bool enabled;
+  final VoidCallback onReply;
+  final Widget child;
+
+  @override
+  State<SwipeToReply> createState() => _SwipeToReplyState();
+}
+
+class _SwipeToReplyState extends State<SwipeToReply> with SingleTickerProviderStateMixin {
+  static const _trigger = 64.0;
+  late final _back = AnimationController(vsync: this, duration: const Duration(milliseconds: 180));
+  double _dx = 0;
+  bool _armed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _back.addListener(() => setState(() => _dx = _dx * (1 - _back.value)));
+  }
+
+  @override
+  void dispose() {
+    _back.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
+    final scheme = Theme.of(context).colorScheme;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onHorizontalDragStart: (_) => _back.stop(),
+      onHorizontalDragUpdate: (d) {
+        final next = (_dx + d.delta.dx).clamp(0.0, _trigger * 1.4);
+        final armed = next >= _trigger;
+        if (armed && !_armed) HapticFeedback.selectionClick();
+        setState(() {
+          _dx = next;
+          _armed = armed;
+        });
+      },
+      onHorizontalDragEnd: (_) {
+        if (_armed) widget.onReply();
+        _armed = false;
+        _back.forward(from: 0);
+      },
+      onHorizontalDragCancel: () {
+        _armed = false;
+        _back.forward(from: 0);
+      },
+      child: Stack(
+        alignment: Alignment.centerLeft,
+        children: [
+          if (_dx > 4)
+            Positioned(
+              left: 4,
+              child: Opacity(
+                opacity: (_dx / _trigger).clamp(0.0, 1.0),
+                child: CircleAvatar(
+                  radius: 15,
+                  backgroundColor: _armed ? scheme.primary : scheme.surfaceContainerHigh,
+                  child: Icon(Icons.reply_rounded, size: 18, color: _armed ? scheme.onPrimary : scheme.onSurfaceVariant),
+                ),
+              ),
+            ),
+          Transform.translate(offset: Offset(_dx, 0), child: widget.child),
+        ],
+      ),
+    );
+  }
 }

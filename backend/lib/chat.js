@@ -60,14 +60,28 @@ const message = (r) => ({
   // The first link's title, text and picture; arrives as an updated message a moment after the message itself.
   preview: r.deleted_at ? null : r.preview ?? null,
   reactions: r.deleted_at ? [] : groupReactions(r.reactions),
+  // The message this one answers, as it is now (deleted shows as deleted).
+  replyTo: r.deleted_at || !r.reply_to ? null : replyOf(r.reply_to),
   clientId: r.client_id,
   createdAt: r.created_at,
   deleted: r.deleted_at != null,
 });
 
+const replyOf = (q) => ({
+  id: q.id,
+  sender: q.sender_id ? { id: q.sender_id, name: q.sender_name, username: q.sender_username ?? null } : null,
+  kind: q.kind,
+  text: q.deleted ? '' : q.text ?? '',
+  attachment: q.deleted ? null : q.attachment ?? null,
+  deleted: !!q.deleted,
+});
+
 const MESSAGE_COLS = `m.id, m.conversation_id, m.kind, m.body, m.attachment, m.preview, m.client_id, m.created_at, m.deleted_at,
   (select json_agg(json_build_object('emoji', r.emoji, 'userId', r.user_id) order by r.created_at)
      from message_reactions r where r.message_id = m.id) as reactions,
+  (select json_build_object('id', q.id, 'kind', q.kind, 'text', left(q.body, 300), 'attachment', q.attachment,
+            'deleted', q.deleted_at is not null, 'sender_id', qs.id, 'sender_name', qs.name, 'sender_username', qs.username)
+     from messages q left join users qs on qs.id = q.sender_id where q.id = m.reply_to) as reply_to,
   s.id as sender_id, s.name as sender_name, s.username as sender_username, s.avatar_v as sender_avatar`;
 
 /** "📷 Photo", "🎥 3 videos", … with the caption after it. */
@@ -128,12 +142,12 @@ export class Chat {
     return rows.map((r) => r.user_id);
   }
 
-  async #post(client, id, sender, { kind = 'text', text = '', attachment = null, clientId = null }) {
+  async #post(client, id, sender, { kind = 'text', text = '', attachment = null, clientId = null, replyTo = null }) {
     const { rows } = await client.query(
-      `insert into messages (conversation_id, sender_id, kind, body, attachment, client_id)
-       values ($1, $2, $3, $4, $5, $6)
+      `insert into messages (conversation_id, sender_id, kind, body, attachment, client_id, reply_to)
+       values ($1, $2, $3, $4, $5, $6, $7)
        on conflict (sender_id, client_id) do nothing returning id`,
-      [id, sender, kind, text, attachment && JSON.stringify(attachment), clientId],
+      [id, sender, kind, text, attachment && JSON.stringify(attachment), clientId, replyTo],
     );
     let msgId = rows[0]?.id;
     let fresh = true;
@@ -326,7 +340,7 @@ export class Chat {
     return { messages: rows.map(message), more: rows.length === n };
   }
 
-  async send(user, { conversationId, text, attachment, clientId }) {
+  async send(user, { conversationId, text, attachment, clientId, replyTo }) {
     const id = convId(conversationId);
     const conv = await this.#membership(user.id, id);
     const body = String(text ?? '').trim().slice(0, MAX_TEXT);
@@ -336,6 +350,16 @@ export class Chat {
     await this.#canWrite(user, id, conv);
     if (att?.type === 'folder') await this.sharing.role(user, att.ownerId, att.folderId); // must be able to see it
     const cid = str(clientId, 64);
+    // Only to a message in the same chat that is still there.
+    let reply = null;
+    if (replyTo != null && replyTo !== '') {
+      const rid = Number(replyTo);
+      const { rows } = Number.isSafeInteger(rid) && rid > 0
+        ? await this.db.query(`select id from messages where id = $1 and conversation_id = $2 and kind <> 'system' and deleted_at is null`, [rid, id])
+        : { rows: [] };
+      if (!rows.length) throw fail(422, 'That message is no longer there to reply to', 'bad_reply');
+      reply = rid;
+    }
     const { message: msg, fresh } = await this.db.tx(async (c) => {
       let ids = [];
       if (media) {
@@ -348,7 +372,7 @@ export class Chat {
         ids = claimed.ids;
         att = { type: 'media', items: claimed.items };
       }
-      const out = await this.#post(c, id, user.id, { kind: att ? att.type : 'text', text: body, attachment: att, clientId: cid });
+      const out = await this.#post(c, id, user.id, { kind: att ? att.type : 'text', text: body, attachment: att, clientId: cid, replyTo: reply });
       if (out.fresh) await this.media.attach(c, ids, Number(out.message.id));
       return out;
     });

@@ -124,6 +124,47 @@ class MediaItem {
   }
 }
 
+/// The message a reply answers, as it is now.
+class ReplyTo {
+  const ReplyTo({
+    required this.id,
+    required this.sender,
+    required this.kind,
+    required this.text,
+    required this.attachment,
+    required this.deleted,
+  });
+  final int id;
+  final Person? sender;
+  final String kind;
+  final String text;
+  final Attachment? attachment;
+  final bool deleted;
+
+  static ReplyTo? maybe(Object? j) {
+    if (j is! Map) return null;
+    final m = Map<String, dynamic>.from(j);
+    return ReplyTo(
+      id: (m['id'] as num).toInt(),
+      sender: Person.maybe(m['sender']),
+      kind: m['kind'] as String? ?? 'text',
+      text: m['text'] as String? ?? '',
+      attachment: m['attachment'] is Map ? Attachment(Map<String, dynamic>.from(m['attachment'] as Map)) : null,
+      deleted: m['deleted'] == true,
+    );
+  }
+
+  /// Made from a message on screen, before the server sends its own.
+  factory ReplyTo.of(Message m) => ReplyTo(
+    id: m.id,
+    sender: m.sender,
+    kind: m.kind,
+    text: m.text,
+    attachment: m.attachment,
+    deleted: m.deleted,
+  );
+}
+
 /// People's reactions on a message, grouped by emoji.
 class Reaction {
   const Reaction(this.emoji, this.userIds);
@@ -201,6 +242,7 @@ class Message {
     this.pending,
     this.reactions = const [],
     this.progress,
+    this.replyTo,
   });
 
   final int id;
@@ -225,6 +267,9 @@ class Message {
   /// Only on this device: how much of its photos and videos has uploaded, 0 to 1.
   final double? progress;
 
+  /// The message this one answers, if any.
+  final ReplyTo? replyTo;
+
   /// Your reaction, if any.
   String? reactionOf(String me) => reactions.where((r) => r.userIds.contains(me)).firstOrNull?.emoji;
 
@@ -240,6 +285,7 @@ class Message {
     deleted: j['deleted'] == true,
     preview: j['preview'] is Map<String, dynamic> ? LinkPreview(j['preview'] as Map<String, dynamic>) : null,
     reactions: Reaction.listFrom(j['reactions']),
+    replyTo: ReplyTo.maybe(j['replyTo']),
   );
 
   Message copyWith({String? pending, List<Reaction>? reactions, double? progress}) => Message(
@@ -256,6 +302,7 @@ class Message {
     pending: pending,
     reactions: reactions ?? this.reactions,
     progress: progress,
+    replyTo: replyTo,
   );
 }
 
@@ -730,12 +777,19 @@ class Social extends ChangeNotifier {
     String? text,
     Map<String, Object?>? attachment,
     required String clientId,
+    int? replyTo,
   }) async {
     // The next keystroke announces typing again straight away.
     _typingSentAt.remove(conversationId);
     final j = await call(
       '/v1/chat/send',
-      body: {'conversationId': conversationId, 'text': ?text, 'attachment': ?attachment, 'clientId': clientId},
+      body: {
+        'conversationId': conversationId,
+        'text': ?text,
+        'attachment': ?attachment,
+        'clientId': clientId,
+        'replyTo': ?replyTo,
+      },
     );
     final m = Message.fromJson(j['message'] as Map<String, dynamic>);
     final c = conversations.where((x) => x.id == conversationId).firstOrNull;

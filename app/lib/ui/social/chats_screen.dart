@@ -61,25 +61,6 @@ String preview(Message? m, String me) {
   return '$who${m.text}';
 }
 
-/// "📷 Photo", "🎥 Video", "GIF", "📷 3 photos", then the caption.
-String mediaSummary(List<MediaItem> items, String caption) {
-  final videos = items.where((i) => i.isVideo).length;
-  final gifs = items.where((i) => i.kind == 'gif').length;
-  final photos = items.length - videos - gifs;
-  final String what;
-  if (items.length == 1) {
-    what = videos == 1 ? '🎥 Video' : (gifs == 1 ? 'GIF' : '📷 Photo');
-  } else if (videos == items.length) {
-    what = '🎥 ${items.length} videos';
-  } else if (photos == items.length) {
-    what = '📷 ${items.length} photos';
-  } else if (gifs == items.length) {
-    what = '${items.length} GIFs';
-  } else {
-    what = '📎 ${items.length} photos and videos';
-  }
-  return caption.trim().isEmpty ? what : '$what: ${caption.trim()}';
-}
 
 Future<void> openConversation(BuildContext context, Store store, String id) => Navigator.of(context).push(
   MaterialPageRoute<void>(
@@ -336,6 +317,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
   final Map<String, List<StagedMedia>> _outbox = {};
   bool _picking = false;
 
+  /// The message the next one answers.
+  Message? _replying;
+  final _input = FocusNode();
+
+  /// Messages on screen, to scroll to the one a reply answers.
+  final Map<int, GlobalKey> _tileKeys = {};
+  int? _flash;
+
   /// Oldest first.
   List<Message> _messages = [];
   bool _loading = true;
@@ -360,6 +349,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   @override
   void dispose() {
     _events?.cancel();
+    _input.dispose();
     _text.dispose();
     _scroll.dispose();
     super.dispose();
@@ -468,7 +458,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (last.id > 0) unawaited(social.markRead(id, last.id));
   }
 
-  Future<void> _send({String? text, Map<String, Object?>? attachment, Message? retry}) async {
+  Future<void> _send({String? text, Map<String, Object?>? attachment, Message? retry, ReplyTo? reply}) async {
     final clientId = retry?.clientId ?? newClientId();
     final me = Person(id: social.me, name: store.auth.user?.name ?? '', username: store.auth.user?.username);
     final local = Message(
@@ -482,6 +472,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       createdAt: retry?.createdAt ?? DateTime.now(),
       deleted: false,
       pending: 'sending',
+      replyTo: retry?.replyTo ?? reply,
     );
     setState(() => _messages = _merge(_messages, [local]));
     try {
@@ -490,6 +481,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         text: local.text.isEmpty ? null : local.text,
         attachment: local.attachment?.json,
         clientId: clientId,
+        replyTo: local.replyTo?.id,
       );
       if (mounted) setState(() => _messages = _merge(_messages, [sent]));
     } catch (e) {
@@ -501,16 +493,21 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   void _sendText() {
     final t = _text.text.trim();
+    final reply = _replying == null ? null : ReplyTo.of(_replying!);
     if (_staged.isNotEmpty) {
       final items = _staged;
       _text.clear();
-      setState(() => _staged = []);
-      unawaited(_sendMedia(items, t));
+      setState(() {
+        _staged = [];
+        _replying = null;
+      });
+      unawaited(_sendMedia(items, t, reply: reply));
       return;
     }
     if (t.isEmpty) return;
     _text.clear();
-    unawaited(_send(text: t));
+    if (_replying != null) setState(() => _replying = null);
+    unawaited(_send(text: t, reply: reply));
   }
 
   void _replace(String clientId, Message Function(Message m) change) {
@@ -521,7 +518,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
 
   /// Uploads the files one after another with a progress ring, then sends
   /// the message. A retry uploads them again.
-  Future<void> _sendMedia(List<StagedMedia> items, String text, {Message? retry}) async {
+  Future<void> _sendMedia(List<StagedMedia> items, String text, {Message? retry, ReplyTo? reply}) async {
     final clientId = retry?.clientId ?? newClientId();
     _outbox[clientId] = items;
     final me = Person(id: social.me, name: store.auth.user?.name ?? '', username: store.auth.user?.username);
@@ -540,6 +537,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       deleted: false,
       pending: 'sending',
       progress: 0,
+      replyTo: retry?.replyTo ?? reply,
     );
     setState(() => _messages = _merge(_messages, [local]));
     final total = items.fold<int>(0, (n, s) => n + s.length);
@@ -568,6 +566,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         text: text.isEmpty ? null : text,
         attachment: {'type': 'media', 'items': sent},
         clientId: clientId,
+        replyTo: local.replyTo?.id,
       );
       _outbox.remove(clientId);
       if (mounted) setState(() => _messages = _merge(_messages, [m]));
@@ -835,6 +834,30 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
   }
 
+  bool _canReplyTo(Message m) =>
+      m.pending == null && !m.deleted && m.kind != 'system' && m.id > 0 && _conversation?.canSend != false;
+
+  void _startReply(Message m) {
+    if (!_canReplyTo(m)) return;
+    setState(() => _replying = m);
+    _input.requestFocus();
+  }
+
+  /// Scrolls to the answered message and makes it light up.
+  Future<void> _showMessage(int messageId) async {
+    final ctx = _tileKeys[messageId]?.currentContext;
+    if (ctx == null) {
+      final loaded = _messages.any((m) => m.id == messageId);
+      toast(context, loaded ? 'Scroll up to see that message' : 'That message is further back in the chat');
+      return;
+    }
+    await Scrollable.ensureVisible(ctx, alignment: 0.4, duration: const Duration(milliseconds: 300));
+    if (!mounted) return;
+    setState(() => _flash = messageId);
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    if (mounted && _flash == messageId) setState(() => _flash = null);
+  }
+
   Future<void> _messageActions(Message m) async {
     final mine = m.sender?.id == social.me;
     if (m.pending == 'failed') {
@@ -865,6 +888,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       canReact: canReact,
       current: m.reactionOf(social.me),
       actions: [
+        if (_canReplyTo(m)) const Option('reply', Icons.reply_rounded, 'Reply', 'Answer this message'),
         if (canDelete)
           const Option('delete', Icons.delete_outline_rounded, 'Delete', 'Removes it for everyone', destructive: true),
       ],
@@ -872,6 +896,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (choice == null || !mounted) return;
     if (choice is ReactWith) {
       await _react(m, choice.emoji);
+      return;
+    }
+    if (choice is MessageAction && choice.name == 'reply') {
+      _startReply(m);
       return;
     }
     final ok = await confirm(
@@ -982,6 +1010,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (_replying != null)
+          ReplyBar(
+            quote: ReplyTo.of(_replying!),
+            me: social.me,
+            onClose: () => setState(() => _replying = null),
+          ),
         if (_staged.isNotEmpty)
           StagedTray(items: _staged, onRemove: (i) => setState(() => _staged = [..._staged]..removeAt(i))),
         Padding(
@@ -1011,6 +1045,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
           Expanded(
             child: TextField(
               controller: _text,
+              focusNode: _input,
               minLines: 1,
               maxLines: 5,
               textCapitalization: TextCapitalization.sentences,
@@ -1079,13 +1114,26 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 padding: const EdgeInsets.symmetric(vertical: 10),
                 child: Text(_day(m.createdAt), style: Theme.of(context).textTheme.labelSmall),
               ),
-            _MessageTile(
-              store: store,
-              message: m,
-              receipt: c?.receiptOf(m) ?? Receipt.sent,
-              showName: c?.isGroup == true && !sameSender,
-              onLongPress: () => _messageActions(m),
-              onReact: c?.canSend == false ? null : (e) => _react(m, e),
+            SwipeToReply(
+              key: m.id > 0 && m.pending == null ? _tileKeys.putIfAbsent(m.id, GlobalKey.new) : null,
+              enabled: _canReplyTo(m),
+              onReply: () => _startReply(m),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 250),
+                decoration: BoxDecoration(
+                  color: _flash == m.id ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.14) : Colors.transparent,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: _MessageTile(
+                  store: store,
+                  message: m,
+                  receipt: c?.receiptOf(m) ?? Receipt.sent,
+                  showName: c?.isGroup == true && !sameSender,
+                  onLongPress: () => _messageActions(m),
+                  onReact: c?.canSend == false ? null : (e) => _react(m, e),
+                  onQuoteTap: m.replyTo == null || m.replyTo!.deleted ? null : () => _showMessage(m.replyTo!.id),
+                ),
+              ),
             ),
           ],
         );
@@ -1102,6 +1150,7 @@ class _MessageTile extends StatelessWidget {
     required this.showName,
     required this.onLongPress,
     this.onReact,
+    this.onQuoteTap,
   });
   final Store store;
   final Message message;
@@ -1111,6 +1160,9 @@ class _MessageTile extends StatelessWidget {
 
   /// Null where you can't react (you left the group, or are no longer friends).
   final void Function(String emoji)? onReact;
+
+  /// Shows the message this one answers.
+  final VoidCallback? onQuoteTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1211,6 +1263,11 @@ class _MessageTile extends StatelessWidget {
                     Padding(
                       padding: const EdgeInsets.only(left: 12, bottom: 2),
                       child: Text(personName(m.sender), style: Theme.of(context).textTheme.labelSmall),
+                    ),
+                  if (m.replyTo != null && !m.deleted)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 3),
+                      child: QuoteBox(quote: m.replyTo!, me: store.social.me, onTap: onQuoteTap),
                     ),
                   GestureDetector(
                     onLongPress: onLongPress,

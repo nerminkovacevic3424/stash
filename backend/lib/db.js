@@ -153,6 +153,7 @@ create index if not exists messages_conversation on messages (conversation_id, i
 create unique index if not exists messages_client on messages (sender_id, client_id);
 -- A preview of the first link in a text message, filled in shortly after it is sent.
 alter table messages add column if not exists preview jsonb;
+alter table messages add column if not exists reply_to bigint references messages(id) on delete set null;
 
 -- People you blocked: they cannot find you, send requests or see your public folders.
 create table if not exists blocks (
