@@ -33,7 +33,10 @@ jobs:
         # failures are listed at the end of this step.
         run: flutter test test_screens/screens_test.dart --update-goldens --reporter expanded 2>&1 | tee ../shots.log || true
       - name: Failed screens
-        run: grep -E "\[E\]|EXCEPTION|The following|Expected|Actual|overflowed|Some tests failed" -A3 ../shots.log | head -80 || true
+        # Also posted as notes on the run's summary page, which anyone can read.
+        run: |
+          grep -E "\[E\]|EXCEPTION|The following|Expected|Actual|overflowed|Some tests failed" -A3 ../shots.log | head -80 || true
+          grep -E "Error: |error:|\[E\]|overflowed|Some tests failed" ../shots.log | head -20 | while IFS= read -r line; do echo "::warning title=Screens::$line"; done || true
       - name: Commit pictures
         run: |
           git config user.name "github-actions[bot]"

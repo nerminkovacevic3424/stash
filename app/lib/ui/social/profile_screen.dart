@@ -65,7 +65,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (!store.auth.hasAccount || _id.isEmpty) return;
     try {
       final p = await store.social.profile(_id);
-      if (mounted) setState(() => (_profile, _error) = (p, null));
+      if (mounted) {
+        setState(() {
+          _profile = p;
+          _error = null;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _error = e is SocialError ? e.message : 'Couldn\'t load this profile. Try again.');
     }
@@ -711,7 +716,7 @@ class _MoreButton extends StatelessWidget {
       case 'copy':
         onCopy();
       case 'unfriend':
-        final ok = await confirm(
+        final unfriend = await confirm(
           context,
           icon: Icons.person_remove_outlined,
           title: 'Remove $name as a friend?',
@@ -719,11 +724,11 @@ class _MoreButton extends StatelessWidget {
           confirmLabel: 'Remove',
           destructive: true,
         );
-        if (ok && context.mounted && await succeeded(context, () => store.social.unfriend(person.id)) && context.mounted) {
+        if (unfriend && context.mounted && await succeeded(context, () => store.social.unfriend(person.id)) && context.mounted) {
           toast(context, '$name is no longer your friend');
         }
       case 'block':
-        final ok = await confirm(
+        final block = await confirm(
           context,
           icon: Icons.block_rounded,
           title: 'Block $name?',
@@ -733,7 +738,7 @@ class _MoreButton extends StatelessWidget {
           confirmLabel: 'Block',
           destructive: true,
         );
-        if (ok && context.mounted && await succeeded(context, () => store.social.block(person.id)) && context.mounted) {
+        if (block && context.mounted && await succeeded(context, () => store.social.block(person.id)) && context.mounted) {
           toast(context, '$name is blocked');
           Navigator.of(context).maybePop();
         }
@@ -923,7 +928,10 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
       setState(() => _error = usernameProblem);
       return;
     }
-    setState(() => (_busy, _error) = (true, null));
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     final store = widget.store;
     try {
       if (_cleanUsername != (_user.username ?? '')) await store.social.setUsername(_cleanUsername);
@@ -933,13 +941,15 @@ class _EditProfileSheetState extends State<_EditProfileSheet> {
       toast(context, 'Profile saved');
       Navigator.pop(context);
     } catch (e) {
-      if (mounted) {
-        setState(() => _error = e is SocialError
-            ? e.message
-            : e is AuthError
-            ? e.message
-            : 'Something went wrong. Try again.');
+      final String message;
+      if (e is SocialError) {
+        message = e.message;
+      } else if (e is AuthError) {
+        message = e.message;
+      } else {
+        message = 'Something went wrong. Try again.';
       }
+      if (mounted) setState(() => _error = message);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
