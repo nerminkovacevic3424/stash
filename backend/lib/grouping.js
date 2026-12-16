@@ -76,6 +76,17 @@ export function cleanFolderName(raw) {
   return name;
 }
 
+// Names that say nothing about the subject: the AI is told not to use them,
+// and the plan drops any that slip through.
+const VAGUE_WORDS =
+  'misc miscellaneous stuff other others random saved save favorites favourites favorite fav favs interesting cool inspiration ideas things general lifestyle content new folder untitled videos video reels reel shorts clips posts tiktok tiktoks instagram youtube pinterest';
+let vague;
+export function isVagueFolderName(name) {
+  vague ??= new Set(VAGUE_WORDS.split(' ').map(normalizeFolderName));
+  const words = normalizeFolderName(name).split(' ').filter((w) => w && w !== '&');
+  return words.length > 0 && words.every((w) => vague.has(w) || /^\d+$/.test(w));
+}
+
 export const cleanEmoji = (raw) => [...(typeof raw === 'string' ? raw.trim() : '')].slice(0, 4).join('') || '📁';
 
 /**
@@ -102,7 +113,7 @@ export function cleanTidyPlan(out, folders, unsorted) {
     if (!folderIds.has(r.folder_id) || used.has(r.folder_id)) continue;
     const name = cleanFolderName(r.name);
     const current = folders.find((f) => f.id === r.folder_id);
-    if (!name || !current || normalizeFolderName(name) === normalizeFolderName(current.name)) continue;
+    if (!name || isVagueFolderName(name) || !current || normalizeFolderName(name) === normalizeFolderName(current.name)) continue;
     const clash = findSameFolder(name, folders);
     if (clash && clash.id !== r.folder_id) continue;
     if (renames.some((x) => normalizeFolderName(x.name) === normalizeFolderName(name))) continue;
@@ -124,7 +135,7 @@ export function cleanTidyPlan(out, folders, unsorted) {
   const groups = [];
   for (const g of out?.groups ?? []) {
     const name = cleanFolderName(g.name);
-    if (!name) continue;
+    if (!name || isVagueFolderName(name)) continue;
     const existing = findSameFolder(name, folders) ?? findSameFolder(name, renames.map((r) => ({ id: r.folderId, name: r.name })));
     const ids = [...new Set(g.post_ids ?? [])].filter((id) => postIds.has(id) && !placed.has(id));
     if (existing) {
