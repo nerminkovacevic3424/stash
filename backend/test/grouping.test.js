@@ -90,3 +90,33 @@ test('drops conflicting and unknown changes', () => {
 test('survives an empty or missing answer', () => {
   assert.deepEqual(cleanTidyPlan(null, folders, unsorted), { merges: [], renames: [], moves: [], groups: [] });
 });
+
+test('tidy plans drop folder names that say nothing about the subject', async () => {
+  const { isVagueFolderName } = await import('../lib/grouping.js');
+  for (const n of ['Misc', 'Stuff & Things', 'Saved Videos', 'TikToks', 'Favourites', 'New Folder 2', 'Reels', 'Cool Ideas'])
+    assert.equal(isVagueFolderName(n), true, n);
+  for (const n of ['Recipes', 'Skincare', 'Home Decor', 'Funny', 'Video Editing', 'Money'])
+    assert.equal(isVagueFolderName(n), false, n);
+
+  const plan = cleanTidyPlan(
+    {
+      merges: [],
+      renames: [
+        { folder_id: 'f1', name: 'Misc', emoji: '📦', reason: '' },
+        { folder_id: 'f2', name: 'Plants', emoji: '🪴', reason: 'All houseplants.' },
+      ],
+      moves: [],
+      groups: [
+        { name: 'Saved Videos', emoji: '🎬', post_ids: ['p1', 'p2'], reason: '' },
+        { name: 'Skincare', emoji: '🧴', post_ids: ['p3', 'p4'], reason: 'Skincare.' },
+      ],
+    },
+    [
+      { id: 'f1', name: 'Folder 2' },
+      { id: 'f2', name: 'Stuff' },
+    ],
+    ['p1', 'p2', 'p3', 'p4'].map((id) => ({ id, text: id })),
+  );
+  assert.deepEqual(plan.renames.map((r) => r.name), ['Plants']);
+  assert.deepEqual(plan.groups.map((g) => g.name), ['Skincare']);
+});
