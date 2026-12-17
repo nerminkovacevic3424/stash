@@ -58,9 +58,22 @@ String preview(Message? m, String me) {
   if (m.kind == 'post') return '${who}sent a post';
   if (m.kind == 'folder') return '${who}sent a folder';
   if (m.kind == 'media') return '$who${mediaSummary(m.attachment?.media ?? const [], m.text)}';
+  if (m.kind == 'call') return '${m.attachment?.json['video'] == true ? '📹' : '📞'} ${callLabel(m, me)}';
   return '$who${m.text}';
 }
 
+
+/// "Video call · 1:05", "Missed voice call", "You declined a video call"…
+String callLabel(Message m, String me) {
+  final a = m.attachment?.json ?? const {};
+  final kind = a['video'] == true ? 'video call' : 'voice call';
+  final mine = m.sender?.id == me;
+  return switch (a['status']) {
+    'missed' => mine ? 'Unanswered $kind' : 'Missed $kind',
+    'declined' => mine ? '${kind[0].toUpperCase()}${kind.substring(1)} declined' : 'You declined a $kind',
+    _ => m.text,
+  };
+}
 
 Future<void> openConversation(BuildContext context, Store store, String id) => Navigator.of(context).push(
   MaterialPageRoute<void>(
@@ -725,9 +738,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
   }
 
+  Future<void> _call(Person peer, {required bool video}) async {
+    try {
+      await store.calls.start(widget.conversationId, peer, video: video);
+    } on SocialError catch (e) {
+      if (mounted) toast(context, e.message);
+    } catch (_) {
+      if (mounted) toast(context, 'Couldn\'t start the call. Try again.');
+    }
+  }
+
   /// Adds, changes or removes your reaction, shown at once.
   Future<void> _react(Message m, String emoji) async {
-    if (m.pending != null || m.deleted || m.kind == 'system' || _conversation?.canSend == false) return;
+    if (m.pending != null || m.deleted || m.kind == 'system' || m.kind == 'call' || _conversation?.canSend == false) return;
     final before = m.reactions;
     setState(() => _messages = [
       for (final x in _messages) x.id == m.id ? x.copyWith(reactions: Reaction.toggled(before, social.me, emoji)) : x,
@@ -835,7 +858,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   }
 
   bool _canReplyTo(Message m) =>
-      m.pending == null && !m.deleted && m.kind != 'system' && m.id > 0 && _conversation?.canSend != false;
+      m.pending == null && !m.deleted && m.kind != 'system' && m.kind != 'call' && m.id > 0 && _conversation?.canSend != false;
 
   void _startReply(Message m) {
     if (!_canReplyTo(m)) return;
@@ -879,7 +902,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       }
       return;
     }
-    if (m.deleted || m.pending != null || m.kind == 'system') return;
+    if (m.deleted || m.pending != null || m.kind == 'system' || m.kind == 'call') return;
     final canDelete = mine;
     final canReact = _conversation?.canSend != false;
     if (!canDelete && !canReact) return;
@@ -958,6 +981,18 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     const PopupMenuItem(value: 'leave', child: Text('Leave group')),
                   ],
                 ),
+              if (c != null && !c.isGroup && others.isNotEmpty && c.canSend) ...[
+                IconButton(
+                  tooltip: 'Voice call ${others.first.displayName}',
+                  icon: const Icon(Icons.call_outlined),
+                  onPressed: () => _call(others.first, video: false),
+                ),
+                IconButton(
+                  tooltip: 'Video call ${others.first.displayName}',
+                  icon: const Icon(Icons.videocam_outlined),
+                  onPressed: () => _call(others.first, video: true),
+                ),
+              ],
               if (c != null && !c.isGroup && others.isNotEmpty)
                 PopupMenuButton<String>(
                   onSelected: (_) => blockFlow(context, store, others.first),
@@ -1106,7 +1141,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         final m = items[i];
         final older = i + 1 < items.length ? items[i + 1] : null;
         final newDay = older == null || _day(older.createdAt) != _day(m.createdAt);
-        final sameSender = older != null && !newDay && older.sender?.id == m.sender?.id && older.kind != 'system';
+        final sameSender = older != null && !newDay && older.sender?.id == m.sender?.id && older.kind != 'system' && older.kind != 'call';
         return Column(
           children: [
             if (newDay)
@@ -1168,6 +1203,7 @@ class _MessageTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final m = message;
     final scheme = Theme.of(context).colorScheme;
+    if (m.kind == 'call') return CallLogRow(store: store, message: m);
     if (m.kind == 'system') {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
@@ -1824,4 +1860,67 @@ class _TypingBubbleState extends State<TypingBubble> with SingleTickerProviderSt
       ),
     ),
   );
+}
+
+
+/// A finished, missed or declined call, in the middle of the chat.
+class CallLogRow extends StatelessWidget {
+  const CallLogRow({required this.store, required this.message});
+  final Store store;
+  final Message message;
+
+  @override
+  Widget build(BuildContext context) {
+    final m = message;
+    final scheme = Theme.of(context).colorScheme;
+    final a = m.attachment?.json ?? const {};
+    final video = a['video'] == true;
+    final status = a['status'] as String? ?? 'ended';
+    final mine = m.sender?.id == store.social.me;
+    final missed = status != 'ended';
+    final icon = video
+        ? (missed ? Icons.missed_video_call_outlined : Icons.videocam_outlined)
+        : (missed ? (mine ? Icons.call_made : Icons.call_missed) : (mine ? Icons.call_made : Icons.call_received));
+    final c = store.social.conversations.where((x) => x.id == m.conversationId).firstOrNull;
+    final peer = c == null || c.isGroup ? null : c.others(store.social.me).firstOrNull;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+          decoration: BoxDecoration(color: scheme.surfaceContainerHigh, borderRadius: BorderRadius.circular(16)),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 20, color: missed && !mine ? scheme.error : scheme.onSurfaceVariant),
+              const SizedBox(width: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(callLabel(m, store.social.me), style: const TextStyle(fontWeight: FontWeight.w600)),
+                  Text(
+                    _time(m.createdAt),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+              const SizedBox(width: 8),
+              if (peer != null && c!.canSend)
+                TextButton(
+                  onPressed: () async {
+                    try {
+                      await store.calls.start(m.conversationId, peer, video: video);
+                    } on SocialError catch (e) {
+                      if (context.mounted) toast(context, e.message);
+                    } catch (_) {}
+                  },
+                  child: const Text('Call back'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

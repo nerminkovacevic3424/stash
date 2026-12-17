@@ -32,6 +32,9 @@ class PushService {
   /// Tapping a notification: the chat to open, or null for the Friends screen.
   void Function(String? conversationId)? onOpen;
 
+  /// Tapping a call notification: see whether it is still ringing.
+  VoidCallback? onCall;
+
   bool _started = false;
   String? _token;
 
@@ -100,6 +103,8 @@ class PushService {
     final type = m.data['type'];
     if (type == 'message') {
       onOpen?.call(m.data['conversationId'] as String?);
+    } else if (type == 'call') {
+      onCall?.call();
     } else if (type == 'friends') {
       onOpen?.call(null);
     }

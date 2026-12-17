@@ -3,7 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Swoopsy uses the camera to scan the code on swoopsy.space when you sign in on a computer, and to take a profile photo.</string>
+	<string>Swoopsy uses the camera for video calls, to scan the code on swoopsy.space when you sign in on a computer, and to take a profile photo.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Swoopsy uses the microphone for voice and video calls with your friends.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Swoopsy opens your photos and videos so you can send them in chats or pick a profile photo.</string>
 	<key>NSAppTransportSecurity</key>
