@@ -34,8 +34,10 @@ import 'package:stash/ui/theme.dart';
 import 'package:stash/ui/widgets.dart';
 import 'package:stash/ui/wide_shell.dart';
 import 'package:stash/ui/post_card.dart';
-import 'package:stash/services/social.dart' show Attachment, Gif, LinkPreview, MediaItem, Person, Reaction, Receipt, ReplyTo;
-import 'package:stash/ui/social/chats_screen.dart' show LinkPreviewCard, LinkText, Ticks;
+import 'package:stash/services/calls.dart' show CallPhase;
+import 'package:stash/services/social.dart' show Attachment, Gif, LinkPreview, MediaItem, Message, Person, Reaction, Receipt, ReplyTo;
+import 'package:stash/ui/social/call_screen.dart' show CallOverlay;
+import 'package:stash/ui/social/chats_screen.dart' show CallLogRow, LinkPreviewCard, LinkText, Ticks;
 import 'package:stash/ui/social/chat_media.dart';
 import 'package:stash/ui/social/common.dart' show showProfile;
 import 'package:stash/ui/social/profile_screen.dart' show ProfileScreen;
@@ -581,6 +583,59 @@ void main() {
       final s = _withApi(store, repo);
       await s.auth.signUp(name: 'Nermin', email: 'nermin@example.com', password: 'secret1');
       return AccountScreen(store: s);
+    });
+  });
+
+  testWidgets('incoming call', (t) async {
+    await shot(t, 'call_incoming', (_, store) async {
+      store.calls
+        ..peer = const Person(id: 'ben', name: 'Ben Okafor', username: 'ben')
+        ..video = true
+        ..phase = CallPhase.incoming;
+      return Stack(
+        children: [
+          Scaffold(appBar: AppBar(title: const Text('Chats'))),
+          Positioned.fill(child: CallOverlay(calls: store.calls)),
+        ],
+      );
+    });
+  });
+
+  testWidgets('voice call ringing', (t) async {
+    await shot(t, 'call_outgoing', (_, store) async {
+      store.calls
+        ..peer = const Person(id: 'ana', name: 'Ana Lee', username: 'ana')
+        ..id = 'c1'
+        ..caller = true
+        ..phase = CallPhase.outgoing;
+      return CallOverlay(calls: store.calls);
+    });
+  });
+
+  testWidgets('calls in a chat', (t) async {
+    await shot(t, 'call_log', (_, store) async {
+      Message call(int id, String sender, Map<String, Object?> a, String text) => Message(
+        id: id,
+        conversationId: 'chat',
+        sender: Person(id: sender, name: sender == 'me' ? 'You' : 'Ben Okafor'),
+        kind: 'call',
+        text: text,
+        attachment: Attachment({'type': 'call', ...a}),
+        clientId: null,
+        createdAt: DateTime(2026, 12, 17, 12, id),
+        deleted: false,
+      );
+      return Scaffold(
+        appBar: AppBar(title: const Text('Ben Okafor')),
+        body: ListView(
+          children: [
+            CallLogRow(store: store, message: call(1, 'ben', {'video': true, 'status': 'ended', 'seconds': 65}, 'Video call · 1:05')),
+            CallLogRow(store: store, message: call(2, 'ben', {'video': false, 'status': 'missed', 'seconds': 0}, 'Missed voice call')),
+            CallLogRow(store: store, message: call(3, 'me', {'video': false, 'status': 'declined', 'seconds': 0}, 'Declined voice call')),
+            CallLogRow(store: store, message: call(4, 'me', {'video': false, 'status': 'ended', 'seconds': 312}, 'Voice call · 5:12')),
+          ],
+        ),
+      );
     });
   });
 

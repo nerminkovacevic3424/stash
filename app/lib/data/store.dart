@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import '../models.dart';
 import '../services/api.dart';
 import '../services/auth.dart';
+import '../services/calls.dart';
 import '../services/pending_queue.dart';
 import '../services/push.dart';
 import '../services/social.dart';
@@ -23,6 +24,7 @@ class Store extends ChangeNotifier {
     auth.beforeSignIn = sync.adopt;
     social = Social(this.api, auth);
     push = PushService(auth, social);
+    calls = CallService(social);
     // A friend changed a folder of yours that you share with them.
     social.onSync = () => unawaited(background());
     _token = auth.token;
@@ -31,6 +33,7 @@ class Store extends ChangeNotifier {
 
   late final Social social;
   late final PushService push;
+  late final CallService calls;
   String? _token;
 
   /// Opens the live connection for the account restored at launch, or after

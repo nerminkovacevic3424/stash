@@ -14,6 +14,7 @@ import 'ui/auth_screens.dart';
 import 'ui/main_shell.dart';
 import 'ui/onboarding_screen.dart';
 import 'ui/post_details.dart';
+import 'ui/social/call_screen.dart';
 import 'ui/social/chats_screen.dart';
 import 'ui/social/friends_screen.dart';
 import 'ui/theme.dart';
@@ -72,6 +73,7 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
     store.auth.addListener(_onAuthChanged);
     store.startSocial();
     store.push.onOpen = _openFromNotification;
+    store.push.onCall = () => unawaited(store.calls.checkRinging());
     unawaited(store.push.start());
     _wakeAndWork();
     _connectivity = Connectivity().onConnectivityChanged.listen((results) {
@@ -154,6 +156,7 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
       unawaited(store.auth.refresh());
       // Live updates only while the app is open; catch up on return.
       store.startSocial();
+      unawaited(store.calls.checkRinging());
     } else if (state == AppLifecycleState.paused) {
       store.social.disconnect();
     }
@@ -173,22 +176,12 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
     title: 'Swoopsy',
     debugShowCheckedModeBanner: false,
     navigatorKey: _navigator,
-    // Wide windows (desktop browsers, tablets in landscape) get a sidebar
-    // with the folders. Sign-in and the walkthrough stay a readable column.
-    builder: (context, child) => LayoutBuilder(
-      builder: (context, box) {
-        if (box.maxWidth >= wideLayoutWidth && !_onboarding && store.auth.signedIn) {
-          return WideShell(store: store, navigator: _navigator, child: child!);
-        }
-        return kIsWeb
-            ? ColoredBox(
-                color: Theme.of(context).colorScheme.surfaceContainerLow,
-                child: Center(
-                  child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1100), child: child),
-                ),
-              )
-            : child!;
-      },
+    // Calls show over every screen.
+    builder: (context, child) => Stack(
+      children: [
+        _shell(context, child),
+        if (store.auth.signedIn) Positioned.fill(child: CallOverlay(calls: store.calls)),
+      ],
     ),
     theme: buildTheme(Brightness.light),
     darkTheme: buildTheme(Brightness.dark),
@@ -204,4 +197,22 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
         ? MainShell(store: store)
         : SignInScreen(auth: store.auth),
   );
+
+  /// Wide windows (desktop browsers, tablets in landscape) get a sidebar
+  /// with the folders. Sign-in and the walkthrough stay a readable column.
+  Widget _shell(BuildContext context, Widget? child) => LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxWidth >= wideLayoutWidth && !_onboarding && store.auth.signedIn) {
+          return WideShell(store: store, navigator: _navigator, child: child!);
+        }
+        return kIsWeb
+            ? ColoredBox(
+                color: Theme.of(context).colorScheme.surfaceContainerLow,
+                child: Center(
+                  child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 1100), child: child),
+                ),
+              )
+            : child!;
+      },
+    );
 }

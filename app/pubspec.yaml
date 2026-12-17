@@ -53,6 +53,8 @@ dependencies:
   mobile_scanner: ^7.5.1
   image_picker: ^1.2.4
   video_player: ^2.10.0
+  # Voice and video calls.
+  flutter_webrtc: ^1.8.0
 
 dev_dependencies:
   flutter_test:
