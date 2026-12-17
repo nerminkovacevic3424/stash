@@ -395,6 +395,28 @@ export class Chat {
     return { message: msg };
   }
 
+  /**
+   * Who `user` would call in this chat: calls are for one-to-one chats between
+   * friends, and never ring someone who blocked the caller.
+   */
+  async callPeer(user, conversationId) {
+    const id = convId(conversationId);
+    const conv = await this.#membership(user.id, id);
+    if (conv.kind !== 'direct') throw fail(422, 'Calls are for one-to-one chats', 'not_direct');
+    await this.#canWrite(user, id, conv);
+    const [peer] = (await this.#memberIds(id)).filter((m) => m !== user.id);
+    const { rows } = await this.db.query(`select 1 from blocks where user_id = $1 and blocked_id = $2`, [peer, user.id]);
+    return { conversationId: id, peerId: peer, blocked: rows.length > 0 };
+  }
+
+  /** Writes a finished call into the chat, from the caller, like a message. */
+  async logCall(conversationId, callerId, attachment, text) {
+    const { message: msg } = await this.db.tx((c) => this.#post(c, conversationId, callerId, { kind: 'call', text, attachment }));
+    await this.#announce(conversationId, msg);
+    await this.#receipts(conversationId);
+    return msg;
+  }
+
   /** In a one-to-one chat you can only write (or react) while you are still friends. */
   async #canWrite(user, id, conv) {
     if (conv.kind !== 'direct') return;

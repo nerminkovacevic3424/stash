@@ -15,6 +15,7 @@ import { Hub } from './lib/hub.js';
 import { Social } from './lib/social.js';
 import { Sharing } from './lib/sharing.js';
 import { Chat } from './lib/chat.js';
+import { Calls } from './lib/calls.js';
 import { Gifs } from './lib/chatmedia.js';
 import { Cipher, parseKey } from './lib/crypt.js';
 import { Push } from './lib/push.js';
@@ -224,7 +225,7 @@ const routes = {
 const bearer = (req) => /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization ?? ''))?.[1];
 
 /** Routes that need a database. `user` is set for every route not marked open. */
-function accountRoutes(accounts, sync, { social, sharing, chat, push, qr, gifs }) {
+function accountRoutes(accounts, sync, { social, sharing, chat, push, qr, gifs, calls }) {
   const ua = (ctx) => ctx.req.headers['user-agent'];
   return {
     // Open: rate limited per IP.
@@ -306,6 +307,12 @@ function accountRoutes(accounts, sync, { social, sharing, chat, push, qr, gifs }
     'POST /v1/chat/leave': { social: true, run: (b, { user }) => chat.leave(user, b) },
     'POST /v1/chat/react': { social: true, run: (b, { user }) => chat.react(user, b) },
     'POST /v1/chat/gifs': { social: true, run: (b) => gifs.search(b.query) },
+    'POST /v1/calls/start': { social: true, run: (b, { user }) => calls.start(user, b) },
+    'POST /v1/calls/current': { social: true, run: (b, { user }) => calls.current(user) },
+    'POST /v1/calls/answer': { social: true, run: (b, { user }) => calls.answer(user, b) },
+    'POST /v1/calls/decline': { social: true, run: (b, { user }) => calls.decline(user, b) },
+    'POST /v1/calls/end': { social: true, run: (b, { user }) => calls.end(user, b) },
+    'POST /v1/calls/signal': { social: true, run: (b, { user }) => calls.signal(user, b) },
   };
 }
 
@@ -346,7 +353,7 @@ async function emailLinkPage(req, res, path, accounts) {
   }
 }
 
-export function createServer({ db = null, mail, push: pushOptions, previewer, gifsKey, chatKey = process.env.CHAT_ENCRYPTION_KEY } = {}) {
+export function createServer({ db = null, mail, push: pushOptions, previewer, gifsKey, chatKey = process.env.CHAT_ENCRYPTION_KEY, calls: callOptions } = {}) {
   const accounts = db ? new Accounts(db, mail && { mail }) : null;
   const sync = db ? new Sync(db) : null;
   const hub = new Hub();
@@ -359,7 +366,8 @@ export function createServer({ db = null, mail, push: pushOptions, previewer, gi
   const qr = db ? new QrLogin(db, accounts) : null;
   const gifs = new Gifs(gifsKey);
   if (social) social.push = push;
-  const dbRoutes = db ? accountRoutes(accounts, sync, { social, sharing, chat, push, qr, gifs }) : {};
+  const calls = chat ? new Calls(hub, chat, social, callOptions) : null;
+  const dbRoutes = db ? accountRoutes(accounts, sync, { social, sharing, chat, push, qr, gifs, calls }) : {};
   // Uploads picked but never sent are cleared out now and then.
   const sweeper = chat && setInterval(() => chat.media.sweep().catch((e) => console.error('media sweep:', e.message)), 60 * 60_000);
   sweeper?.unref?.();
@@ -469,6 +477,7 @@ export function createServer({ db = null, mail, push: pushOptions, previewer, gi
   });
   server.hub = hub;
   server.chat = chat;
+  server.calls = calls;
   return server;
 }
 

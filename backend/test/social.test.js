@@ -22,7 +22,12 @@ before(async () => {
   // Link previews come from a stand-in, so the tests never reach the internet.
   const previewer = async (link) =>
     link.includes('example.org') ? { url: link, site: 'example.org', title: 'Pasta night', description: 'Five recipes', image: 'https://example.org/p.jpg', platform: null, author: null } : null;
-  server = createServer({ db, mail: async () => {}, previewer });
+  // Cloudflare's relay is a stand-in too.
+  const turn = async (u, o) => ({
+    ok: true,
+    json: async () => ({ iceServers: [{ urls: ['stun:stun.cloudflare.com:3478'] }, { urls: ['turn:turn.cloudflare.com:3478?transport=udp'], username: 'u', credential: o.headers.authorization }] }),
+  });
+  server = createServer({ db, mail: async () => {}, previewer, calls: { keyId: 'k', keyToken: 't', fetchImpl: turn, ringMs: 400 } });
   await new Promise((r) => server.listen(0, r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -720,6 +725,70 @@ test('messages and files are stored encrypted when a key is set', { skip }, asyn
   assert.equal(o.attachment.title, 'Old post');
   assert.equal(o.preview.title, 'Old preview');
   assert.deepEqual(Buffer.from(await (await fetch(url)).arrayBuffer()), jpeg);
+});
+
+test('voice and video calls', { skip }, async () => {
+  // Two fresh friends with a one-to-one chat.
+  const ana = await signUp('Ana Call', 'ana.calls@example.com');
+  const ben = await signUp('Ben Call', 'ben.calls@example.com');
+  await ok('/v1/friends/request', { token: ana.token, body: { userId: ben.id } });
+  await ok('/v1/friends/request', { token: ben.token, body: { userId: ana.id } });
+  const cid = (await ok('/v1/chat/direct', { token: ana.token, body: { userId: ben.id } })).conversation.id;
+  const a = listen(ana.token);
+  const b = listen(ben.token);
+  await a.waitFor('hello');
+  await b.waitFor('hello');
+
+  // Ana rings Ben; both hear it, Ben's phone too.
+  const started = await ok('/v1/calls/start', { token: ana.token, body: { conversationId: cid, video: true } });
+  assert.equal(started.call.state, 'ringing');
+  assert.equal(started.iceServers[1].credential, 'Bearer t');
+  const ring = await b.waitFor('call', (d) => d.type === 'ring');
+  assert.equal(ring.data.call.caller.id, ana.id);
+  assert.equal(ring.data.call.video, true);
+  assert.equal((await ok('/v1/calls/current', { token: ben.token })).call.id, started.call.id);
+  // Nobody else can answer, and a second call while ringing is refused.
+  assert.equal((await call('/v1/calls/answer', { token: ana.token, body: { callId: started.call.id } })).status, 403);
+  assert.equal((await call('/v1/calls/start', { token: ben.token, body: { conversationId: cid } })).status, 409);
+
+  const answered = await ok('/v1/calls/answer', { token: ben.token, body: { callId: started.call.id, device: 'phone-1' } });
+  assert.equal(answered.call.state, 'active');
+  assert.equal((await a.waitFor('call', (d) => d.type === 'answered')).data.device, 'phone-1');
+
+  // Connection details pass to the other side only.
+  await ok('/v1/calls/signal', { token: ana.token, body: { callId: started.call.id, data: { sdp: { type: 'offer', sdp: 'v=0' } } } });
+  const sig = await b.waitFor('call', (d) => d.type === 'signal');
+  assert.equal(sig.data.data.sdp.type, 'offer');
+  assert.equal(a.events.some((e) => e.type === 'call' && e.data.type === 'signal'), false);
+
+  await ok('/v1/calls/end', { token: ben.token, body: { callId: started.call.id } });
+  const end = await a.waitFor('call', (d) => d.type === 'end');
+  assert.equal(end.data.status, 'ended');
+  const log = await a.waitFor('message', (d) => d.message.kind === 'call');
+  assert.equal(log.data.message.sender.id, ana.id);
+  assert.deepEqual({ ...log.data.message.attachment, seconds: 0 }, { type: 'call', video: true, status: 'ended', seconds: 0 });
+  assert.match(log.data.message.text, /^Video call · 0:0\d$/);
+  assert.equal((await ok('/v1/calls/current', { token: ben.token })).call, null);
+  assert.equal((await call('/v1/calls/signal', { token: ana.token, body: { callId: started.call.id, data: {} } })).status, 404);
+
+  // Unanswered: it stops ringing by itself and leaves a missed call.
+  const second = await ok('/v1/calls/start', { token: ana.token, body: { conversationId: cid, video: false } });
+  const missed = await b.waitFor('call', (d) => d.type === 'end' && d.call.id === second.call.id);
+  assert.equal(missed.data.status, 'missed');
+  const missedLog = await b.waitFor('message', (d) => d.message.kind === 'call' && d.message.attachment.status === 'missed');
+  assert.equal(missedLog.data.message.text, 'Missed voice call');
+
+  // Declined.
+  const third = await ok('/v1/calls/start', { token: ana.token, body: { conversationId: cid } });
+  await ok('/v1/calls/decline', { token: ben.token, body: { callId: third.call.id } });
+  assert.equal((await a.waitFor('call', (d) => d.type === 'end' && d.call.id === third.call.id)).data.status, 'declined');
+
+  // Only friends in one-to-one chats; strangers cannot see the call.
+  const cleo = await signUp('Cleo', 'cleo.calls@example.com');
+  assert.equal((await call('/v1/calls/start', { token: cleo.token, body: { conversationId: cid } })).status, 404);
+  assert.equal((await call('/v1/calls/end', { token: cleo.token, body: { callId: third.call.id } })).status, 200);
+  await a.close();
+  await b.close();
 });
 
 test('events need a valid sign-in; deleting an account cleans up', { skip }, async () => {
