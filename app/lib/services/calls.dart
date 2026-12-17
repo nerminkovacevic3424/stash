@@ -159,8 +159,12 @@ class CallService extends ChangeNotifier {
         });
         final track = cam.getVideoTracks().first;
         await local.addTrack(track);
+        // Reuse the video slot the call already has (it only received until
+        // now), then agree the change with the other side, or no picture flows.
         final transceivers = await _pc?.getTransceivers() ?? const <RTCRtpTransceiver>[];
-        final slot = transceivers.where((t) => t.receiver.track?.kind == 'video').firstOrNull;
+        final slot = transceivers
+            .where((t) => ((t.mid as String?) ?? '').isNotEmpty && t.receiver.track?.kind == 'video')
+            .firstOrNull;
         if (slot != null) {
           await slot.sender.replaceTrack(track);
           await slot.setDirection(TransceiverDirection.SendRecv);
@@ -172,6 +176,7 @@ class CallService extends ChangeNotifier {
         video = true;
         _signal({'camera': true});
         notifyListeners();
+        await _offer();
       } catch (_) {
         /* no camera, or permission refused */
       }
@@ -285,6 +290,13 @@ class CallService extends ChangeNotifier {
     }
     try {
       final sdp = s['sdp'] as Map?;
+      // Both sides changed something at once (rare): the caller's offer wins.
+      if (sdp != null &&
+          sdp['type'] == 'offer' &&
+          caller &&
+          pc.signalingState == RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+        return;
+      }
       if (sdp != null) {
         await pc.setRemoteDescription(RTCSessionDescription(sdp['sdp'] as String?, sdp['type'] as String?));
         _remoteSet = true;
@@ -325,7 +337,8 @@ class CallService extends ChangeNotifier {
       }
     }
     // Always able to receive a picture, so the other side can turn their camera on later.
-    if (local == null || local.getVideoTracks().isEmpty) {
+    // (The caller's offer then carries a video slot; the side answering gets its slots from that offer.)
+    if (caller && (local == null || local.getVideoTracks().isEmpty)) {
       await pc.addTransceiver(
         kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
         init: RTCRtpTransceiverInit(direction: TransceiverDirection.RecvOnly),
@@ -338,6 +351,8 @@ class CallService extends ChangeNotifier {
       if (phase == null) return;
       final remote = _remote ??= event.streams.isNotEmpty ? event.streams.first : await createLocalMediaStream('remote');
       if (!remote.getTracks().any((t) => t.id == event.track.id)) await remote.addTrack(event.track);
+      // Point the picture at the stream again, so a camera turned on later shows up.
+      if (event.track.kind == 'video') remoteRenderer.srcObject = null;
       remoteRenderer.srcObject = remote;
       notifyListeners();
     };
