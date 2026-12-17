@@ -124,22 +124,23 @@ class _CallOverlayState extends State<CallOverlay> {
                       onTap: _busy ? null : () => _act(calls.decline),
                     ),
                     const SizedBox(width: 8),
+                    // On a video call the green button answers with the camera
+                    // on; the grey one is for answering with sound only.
                     if (calls.video) ...[
                       _RoundButton(
-                        icon: Icons.videocam,
-                        label: 'Answer with video',
-                        color: const Color(0xFF30A46C),
+                        icon: Icons.call,
+                        label: 'Answer with sound only',
                         size: 48,
-                        onTap: _busy ? null : () => _act(() => calls.accept(withVideo: true)),
+                        onTap: _busy ? null : () => _act(() => calls.accept(withVideo: false)),
                       ),
                       const SizedBox(width: 8),
                     ],
                     _RoundButton(
-                      icon: Icons.call,
-                      label: calls.video ? 'Answer with sound only' : 'Answer',
+                      icon: calls.video ? Icons.videocam : Icons.call,
+                      label: 'Answer',
                       color: const Color(0xFF30A46C),
                       size: 48,
-                      onTap: _busy ? null : () => _act(() => calls.accept(withVideo: false)),
+                      onTap: _busy ? null : () => _act(() => calls.accept(withVideo: calls.video)),
                     ),
                   ],
                 ),
