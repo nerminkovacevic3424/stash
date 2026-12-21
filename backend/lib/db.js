@@ -247,6 +247,15 @@ create table if not exists chat_media_chunks (
   primary key (media_id, n)
 );
 alter table chat_media_chunks add column if not exists enc boolean not null default false;
+-- People @mentioned in a group message (they get their own notification).
+alter table messages add column if not exists mentions uuid[];
+-- Group photos: photo_v changes with each new photo, like users.avatar_v.
+alter table conversations add column if not exists photo_v int;
+create table if not exists conversation_photos (
+  conversation_id uuid primary key references conversations on delete cascade,
+  mime text not null,
+  data bytea not null
+);
 `;
 
 /**

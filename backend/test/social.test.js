@@ -15,7 +15,7 @@ before(async () => {
   if (skip) return;
   db = connect(url);
   await db.query(
-    'drop table if exists chat_media_chunks, chat_media, message_reactions, qr_logins, avatars, push_tokens, folder_follows, public_folders, blocks, messages, conversation_members, conversations, folder_members, friendships, posts, folders, email_tokens, sessions, users cascade; drop sequence if exists sync_seq, messages_id_seq',
+    'drop table if exists conversation_photos, chat_media_chunks, chat_media, message_reactions, qr_logins, avatars, push_tokens, folder_follows, public_folders, blocks, messages, conversation_members, conversations, folder_members, friendships, posts, folders, email_tokens, sessions, users cascade; drop sequence if exists sync_seq, messages_id_seq',
   );
   await db.migrate();
   await db.migrate(); // running it twice must be safe
@@ -376,6 +376,45 @@ test('one-to-one chat', { skip }, async () => {
   // Friends again for the group test.
   await ok('/v1/friends/request', { token: ben.token, body: { userId: ana.id } });
   await ok('/v1/friends/respond', { token: ana.token, body: { userId: ben.id, accept: true } });
+});
+
+test('group chat: @mentions and a group photo', { skip }, async () => {
+  const { conversation: g } = await ok('/v1/chat/group', { token: ana.token, body: { title: 'Mentions', memberIds: [ben.id] } });
+  assert.equal(g.photo, null);
+
+  // Only other members named in the text are kept: not the sender, not a stranger, not junk.
+  const sent = await ok('/v1/chat/send', {
+    token: ana.token,
+    body: { conversationId: g.id, text: '@Ben Okafor dinner at 8?', mentions: [ben.id, ana.id, cid.id, 'nope', ben.id] },
+  });
+  assert.deepEqual(sent.message.mentions, [ben.id]);
+  const { messages } = await ok('/v1/chat/messages', { token: ben.token, body: { conversationId: g.id } });
+  assert.deepEqual(messages.at(-1).mentions, [ben.id]);
+  // No "@" in the text, or a one-to-one chat: no mentions.
+  assert.deepEqual((await ok('/v1/chat/send', { token: ana.token, body: { conversationId: g.id, text: 'hi', mentions: [ben.id] } })).message.mentions, []);
+  const direct = (await ok('/v1/chat/direct', { token: ana.token, body: { userId: ben.id } })).conversation.id;
+  assert.deepEqual((await ok('/v1/chat/send', { token: ana.token, body: { conversationId: direct, text: '@Ben hi', mentions: [ben.id] } })).message.mentions, []);
+
+  // Group photo: admins only, checked like profile photos, shown to every member.
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  assert.equal((await call('/v1/chat/photo', { token: ben.token, body: { conversationId: g.id, image: png } })).status, 403);
+  assert.equal((await call('/v1/chat/photo', { token: ana.token, body: { conversationId: g.id, image: Buffer.from('<svg/>').toString('base64') } })).status, 422);
+  assert.equal((await call('/v1/chat/photo', { token: ana.token, body: { conversationId: direct, image: png } })).status, 422);
+  const set = await ok('/v1/chat/photo', { token: ana.token, body: { conversationId: g.id, image: `data:image/png;base64,${png}` } });
+  assert.match(set.conversation.photo, new RegExp(`^/v1/group-photos/${g.id}\\?v=1$`));
+  assert.match(set.conversation.lastMessage.text, /changed the group photo/);
+  const img = await fetch(base + set.conversation.photo);
+  assert.equal(img.status, 200);
+  assert.equal(img.headers.get('content-type'), 'image/png');
+  const benSees = (await ok('/v1/chat/conversations', { token: ben.token, method: 'GET' })).conversations.find((c) => c.id === g.id);
+  assert.equal(benSees.photo, set.conversation.photo);
+  const again = await ok('/v1/chat/photo', { token: ana.token, body: { conversationId: g.id, image: png } });
+  assert.match(again.conversation.photo, /\?v=2$/);
+
+  const removed = await ok('/v1/chat/photo/remove', { token: ana.token, body: { conversationId: g.id } });
+  assert.equal(removed.conversation.photo, null);
+  assert.match(removed.conversation.lastMessage.text, /removed the group photo/);
+  assert.equal((await fetch(base + set.conversation.photo)).status, 404);
 });
 
 test('profiles: bio and photo', { skip }, async () => {

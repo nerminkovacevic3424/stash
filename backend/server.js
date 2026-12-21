@@ -302,6 +302,8 @@ function accountRoutes(accounts, sync, { social, sharing, chat, push, qr, gifs, 
     'POST /v1/chat/typing': { social: true, run: (b, { user }) => chat.typing(user, b) },
     'POST /v1/chat/delete': { social: true, run: (b, { user }) => chat.deleteMessage(user, b) },
     'POST /v1/chat/rename': { social: true, run: (b, { user }) => chat.rename(user, b) },
+    'POST /v1/chat/photo': { social: true, photo: true, run: (b, { user }) => chat.setGroupPhoto(user, b) },
+    'POST /v1/chat/photo/remove': { social: true, run: (b, { user }) => chat.removeGroupPhoto(user, b) },
     'POST /v1/chat/add': { social: true, run: (b, { user }) => chat.addMembers(user, b) },
     'POST /v1/chat/remove': { social: true, run: (b, { user }) => chat.removeMember(user, b) },
     'POST /v1/chat/leave': { social: true, run: (b, { user }) => chat.leave(user, b) },
@@ -398,11 +400,12 @@ export function createServer({ db = null, mail, push: pushOptions, previewer, gi
         return;
       }
 
-      // Profile photos: open, so <img> tags can show them. The address
+      // Profile and group photos: open, so <img> tags can show them. The address
       // changes with each new photo, so they can be cached for good.
-      const avatar = req.method === 'GET' && /^\/v1\/avatars\/([0-9a-f-]{36})$/i.exec(path);
+      const avatar = req.method === 'GET' && /^\/v1\/(avatars|group-photos)\/([0-9a-f-]{36})$/i.exec(path);
       if (avatar) {
-        const photo = db && (await accounts.photo(avatar[1].toLowerCase()));
+        const id = avatar[2].toLowerCase();
+        const photo = db && (avatar[1] === 'avatars' ? await accounts.photo(id) : chat ? await chat.groupPhoto(id) : null);
         if (!photo) return send(res, 404, { error: 'not found' });
         res.writeHead(200, {
           ...CORS,
