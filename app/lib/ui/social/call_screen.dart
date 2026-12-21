@@ -81,7 +81,7 @@ class _CallOverlayState extends State<CallOverlay> {
       if (note == null) return const SizedBox.shrink();
       return _Note(text: note);
     }
-    final name = calls.peer?.displayName ?? '';
+    final name = calls.group ? (calls.title.isEmpty ? 'Group call' : calls.title) : calls.peer?.displayName ?? '';
     if (phase == CallPhase.incoming) {
       return Align(
         alignment: Alignment.topCenter,
@@ -110,7 +110,11 @@ class _CallOverlayState extends State<CallOverlay> {
                             style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 16),
                           ),
                           Text(
-                            calls.video ? 'Incoming video call' : 'Incoming voice call',
+                            calls.group
+                                ? '${calls.peer?.displayName ?? ''} · group ${calls.video ? 'video' : 'voice'} call'
+                                : calls.video ? 'Incoming video call' : 'Incoming voice call',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: const TextStyle(color: Colors.white70, fontSize: 13),
                           ),
                         ],
@@ -159,6 +163,123 @@ class _CallOverlayState extends State<CallOverlay> {
     };
     final remoteVideo = calls.hasRemoteVideo;
     final localVideo = calls.hasLocalVideo;
+    final controls = Positioned(
+      left: 0,
+      right: 0,
+      bottom: 0,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 24),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _RoundButton(
+                icon: calls.muted ? Icons.mic_off : Icons.mic,
+                label: calls.muted ? 'Unmute' : 'Mute',
+                on: calls.muted,
+                onTap: calls.toggleMute,
+              ),
+              const SizedBox(width: 16),
+              _RoundButton(
+                icon: localVideo ? Icons.videocam : Icons.videocam_off,
+                label: localVideo ? 'Turn camera off' : 'Turn camera on',
+                on: !localVideo,
+                onTap: calls.toggleCamera,
+              ),
+              const SizedBox(width: 16),
+              _RoundButton(
+                icon: calls.speaker ? Icons.volume_up : Icons.hearing,
+                label: calls.speaker ? 'Use earpiece' : 'Use speaker',
+                on: calls.speaker,
+                onTap: calls.toggleSpeaker,
+              ),
+              const SizedBox(width: 16),
+              _RoundButton(icon: Icons.call_end, label: 'Hang up', color: const Color(0xFFE5484D), onTap: calls.hangUp),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (calls.group) {
+      final peers = calls.peers;
+      final groupStatus = peers.isEmpty
+          ? (phase == CallPhase.outgoing ? 'Ringing…' : 'Waiting for others…')
+          : !peers.any((p) => p.connected)
+          ? 'Connecting…'
+          : status;
+      final me = calls.social.conversations
+              .where((c) => c.id == calls.conversationId)
+              .expand((c) => c.members)
+              .where((m) => m.id == calls.social.me)
+              .firstOrNull ??
+          calls.peer;
+      final tiles = <Widget>[
+        _Tile(
+          name: 'You',
+          person: me,
+          video: localVideo ? RTCVideoView(calls.localRenderer, mirror: true, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover) : null,
+          onTap: localVideo ? calls.switchCamera : null,
+        ),
+        for (final p in peers)
+          _Tile(
+            name: p.person.displayName,
+            person: p.person,
+            connecting: !p.connected,
+            video: p.hasVideo && p.renderer != null
+                ? RTCVideoView(p.renderer!, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover)
+                : null,
+          ),
+      ];
+      final columns = tiles.length <= 2 ? 1 : 2;
+      final rows = (tiles.length / columns).ceil();
+      return Material(
+        color: const Color(0xFF111116),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            SafeArea(
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                    child: Column(
+                      children: [
+                        Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 17)),
+                        Text(groupStatus, style: const TextStyle(color: Colors.white70)),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 0, 10, 100),
+                      child: Column(
+                        children: [
+                          for (var r = 0; r < rows; r++)
+                            Expanded(
+                              child: Row(
+                                children: [
+                                  for (var c = 0; c < columns; c++)
+                                    Expanded(
+                                      child: r * columns + c < tiles.length
+                                          ? Padding(padding: const EdgeInsets.all(4), child: tiles[r * columns + c])
+                                          : const SizedBox.shrink(),
+                                    ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            controls,
+          ],
+        ),
+      );
+    }
     return Material(
       color: remoteVideo ? Colors.black : const Color(0xFF16162A),
       child: Stack(
@@ -217,48 +338,58 @@ class _CallOverlayState extends State<CallOverlay> {
                 ),
               ),
             ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 24),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    _RoundButton(
-                      icon: calls.muted ? Icons.mic_off : Icons.mic,
-                      label: calls.muted ? 'Unmute' : 'Mute',
-                      on: calls.muted,
-                      onTap: calls.toggleMute,
-                    ),
-                    const SizedBox(width: 16),
-                    _RoundButton(
-                      icon: localVideo ? Icons.videocam : Icons.videocam_off,
-                      label: localVideo ? 'Turn camera off' : 'Turn camera on',
-                      on: !localVideo,
-                      onTap: calls.toggleCamera,
-                    ),
-                    const SizedBox(width: 16),
-                    _RoundButton(
-                      icon: calls.speaker ? Icons.volume_up : Icons.hearing,
-                      label: calls.speaker ? 'Use earpiece' : 'Use speaker',
-                      on: calls.speaker,
-                      onTap: calls.toggleSpeaker,
-                    ),
-                    const SizedBox(width: 16),
-                    _RoundButton(icon: Icons.call_end, label: 'Hang up', color: const Color(0xFFE5484D), onTap: calls.hangUp),
-                  ],
-                ),
-              ),
-            ),
-          ),
+          controls,
         ],
       ),
     );
   }
+}
+
+/// One person in a group call: their picture, or their face when the camera is off.
+class _Tile extends StatelessWidget {
+  const _Tile({required this.name, required this.person, this.video, this.connecting = false, this.onTap});
+  final String name;
+  final Person? person;
+  final Widget? video;
+  final bool connecting;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    onTap: onTap,
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: ColoredBox(
+        color: const Color(0xFF24242C),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            video ?? Center(child: PersonAvatar(person: person, size: 72)),
+            Positioned(
+              left: 8,
+              bottom: 8,
+              right: 8,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(99)),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    child: Text(
+                      connecting ? '$name · connecting…' : name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class _RoundButton extends StatelessWidget {

@@ -34,7 +34,7 @@ import 'package:stash/ui/theme.dart';
 import 'package:stash/ui/widgets.dart';
 import 'package:stash/ui/wide_shell.dart';
 import 'package:stash/ui/post_card.dart';
-import 'package:stash/services/calls.dart' show CallPhase;
+import 'package:stash/services/calls.dart' show CallPeerView, CallPhase;
 import 'package:stash/services/social.dart' show Attachment, Gif, LinkPreview, MediaItem, Message, Person, Reaction, Receipt, ReplyTo;
 import 'package:stash/ui/social/call_screen.dart' show CallOverlay;
 import 'package:stash/ui/social/chats_screen.dart' show CallLogRow, LinkPreviewCard, LinkText, Ticks;
@@ -608,6 +608,41 @@ void main() {
         ..id = 'c1'
         ..caller = true
         ..phase = CallPhase.outgoing;
+      return CallOverlay(calls: store.calls);
+    });
+  });
+
+  testWidgets('group call ringing', (t) async {
+    await shot(t, 'call_group_incoming', (_, store) async {
+      store.calls
+        ..peer = const Person(id: 'ana', name: 'Ana Lee', username: 'ana')
+        ..group = true
+        ..title = 'Dinner club'
+        ..video = true
+        ..phase = CallPhase.incoming;
+      return Stack(
+        children: [
+          Scaffold(appBar: AppBar(title: const Text('Chats'))),
+          Positioned.fill(child: CallOverlay(calls: store.calls)),
+        ],
+      );
+    });
+  });
+
+  testWidgets('group call', (t) async {
+    await shot(t, 'call_group', (_, store) async {
+      store.calls
+        ..peer = const Person(id: 'me', name: 'Nermin')
+        ..id = 'g1'
+        ..group = true
+        ..title = 'Dinner club'
+        ..phase = CallPhase.active
+        ..startedAt = DateTime.now().subtract(const Duration(minutes: 3, seconds: 7))
+        ..peersOverride = const [
+          CallPeerView(person: Person(id: 'ana', name: 'Ana Lee'), connected: true),
+          CallPeerView(person: Person(id: 'ben', name: 'Ben Okafor'), connected: true),
+          CallPeerView(person: Person(id: 'cid', name: 'Cid Park')),
+        ];
       return CallOverlay(calls: store.calls);
     });
   });
