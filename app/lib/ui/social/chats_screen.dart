@@ -67,9 +67,10 @@ String preview(Message? m, String me) {
 /// "Video call · 1:05", "Missed voice call", "You declined a video call"…
 String callLabel(Message m, String me) {
   final a = m.attachment?.json ?? const {};
-  final kind = a['video'] == true ? 'video call' : 'voice call';
+  final kind = '${a['group'] == true ? 'group ' : ''}${a['video'] == true ? 'video call' : 'voice call'}';
   final mine = m.sender?.id == me;
   return switch (a['status']) {
+    'missed' when a['group'] == true => mine ? '${kind[0].toUpperCase()}${kind.substring(1)} · nobody joined' : 'Missed $kind',
     'missed' => mine ? 'Unanswered $kind' : 'Missed $kind',
     'declined' => mine ? '${kind[0].toUpperCase()}${kind.substring(1)} declined' : 'You declined a $kind',
     _ => m.text,
@@ -815,9 +816,9 @@ class _ConversationScreenState extends State<ConversationScreen> {
     }
   }
 
-  Future<void> _call(Person peer, {required bool video}) async {
+  Future<void> _call({required bool video}) async {
     try {
-      await store.calls.start(widget.conversationId, peer, video: video);
+      await store.calls.start(widget.conversationId, video: video);
     } on SocialError catch (e) {
       if (mounted) toast(context, e.message);
     } catch (_) {
@@ -1029,10 +1030,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return ListenableBuilder(
-      listenable: social,
+      listenable: Listenable.merge([social, store.calls]),
       builder: (context, _) {
         final c = _conversation;
         final others = c?.others(social.me) ?? const <Person>[];
+        // A group call going on here that you are not in: offer to join it.
+        final groupCall = c != null && c.isGroup ? store.calls.groupCalls[c.id] : null;
+        final joinable = groupCall != null && store.calls.id != groupCall['id'];
         return Scaffold(
           appBar: AppBar(
             titleSpacing: 0,
@@ -1075,16 +1079,16 @@ class _ConversationScreenState extends State<ConversationScreen> {
                     const PopupMenuItem(value: 'leave', child: Text('Leave group')),
                   ],
                 ),
-              if (c != null && !c.isGroup && others.isNotEmpty && c.canSend) ...[
+              if (c != null && others.isNotEmpty && c.canSend) ...[
                 IconButton(
-                  tooltip: 'Voice call ${others.first.displayName}',
+                  tooltip: c.isGroup ? 'Group voice call' : 'Voice call ${others.first.displayName}',
                   icon: const Icon(Icons.call_outlined),
-                  onPressed: () => _call(others.first, video: false),
+                  onPressed: store.calls.inCall ? null : () => _call(video: false),
                 ),
                 IconButton(
-                  tooltip: 'Video call ${others.first.displayName}',
+                  tooltip: c.isGroup ? 'Group video call' : 'Video call ${others.first.displayName}',
                   icon: const Icon(Icons.videocam_outlined),
-                  onPressed: () => _call(others.first, video: true),
+                  onPressed: store.calls.inCall ? null : () => _call(video: true),
                 ),
               ],
               if (c != null && !c.isGroup && others.isNotEmpty)
@@ -1096,6 +1100,31 @@ class _ConversationScreenState extends State<ConversationScreen> {
           ),
           body: Column(
             children: [
+              if (joinable)
+                Material(
+                  color: const Color(0xFF30A46C).withValues(alpha: 0.14),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
+                    child: Row(
+                      children: [
+                        Icon(groupCall['video'] == true ? Icons.videocam_outlined : Icons.call_outlined, size: 20),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Group ${groupCall['video'] == true ? 'video' : 'voice'} call · '
+                            '${(groupCall['participants'] as List?)?.length ?? 1} in it',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        FilledButton(
+                          onPressed: store.calls.inCall ? null : () => _call(video: groupCall['video'] == true),
+                          child: const Text('Join'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
@@ -2049,7 +2078,11 @@ class CallLogRow extends StatelessWidget {
         ? (missed ? Icons.missed_video_call_outlined : Icons.videocam_outlined)
         : (missed ? (mine ? Icons.call_made : Icons.call_missed) : (mine ? Icons.call_made : Icons.call_received));
     final c = store.social.conversations.where((x) => x.id == m.conversationId).firstOrNull;
-    final peer = c == null || c.isGroup ? null : c.others(store.social.me).firstOrNull;
+    // Someone to call: the other person, or the group (while no call is going on in it).
+    final canCall = c != null &&
+        c.canSend &&
+        c.others(store.social.me).isNotEmpty &&
+        !(c.isGroup && store.calls.groupCalls.containsKey(c.id));
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
@@ -2073,16 +2106,16 @@ class CallLogRow extends StatelessWidget {
                 ],
               ),
               const SizedBox(width: 8),
-              if (peer != null && c!.canSend)
+              if (canCall)
                 TextButton(
                   onPressed: () async {
                     try {
-                      await store.calls.start(m.conversationId, peer, video: video);
+                      await store.calls.start(m.conversationId, video: video);
                     } on SocialError catch (e) {
                       if (context.mounted) toast(context, e.message);
                     } catch (_) {}
                   },
-                  child: const Text('Call back'),
+                  child: Text(c.isGroup ? 'Call' : 'Call back'),
                 ),
             ],
           ),
