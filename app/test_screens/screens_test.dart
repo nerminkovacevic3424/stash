@@ -920,6 +920,7 @@ void main() {
       return MainShell(store: s);
     }, after: () async {
       await t.binding.handlePopRoute();
+      await t.pump(const Duration(milliseconds: 400));
       expect(find.text('Press back again to exit'), findsOneWidget);
     });
   });
