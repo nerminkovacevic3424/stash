@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -138,7 +139,7 @@ Future<void> sendToChat(BuildContext context, Store store, Map<String, Object?> 
                 const Padding(padding: EdgeInsets.all(20), child: Text('Add friends first, on the Friends screen.')),
               for (final c in chats)
                 ListTile(
-                  leading: AvatarStack(people: c.others(social.me), size: 40),
+                  leading: ChatAvatar(conversation: c, me: social.me, size: 40),
                   title: Text(c.titleFor(social.me), maxLines: 1, overflow: TextOverflow.ellipsis),
                   subtitle: c.isGroup ? Text('${c.members.length} people') : null,
                   onTap: () => Navigator.pop(sheet, c.id),
@@ -251,7 +252,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
                       final c = social.conversations[i];
                       final bold = c.unread > 0;
                       return ListTile(
-                        leading: AvatarStack(people: c.others(social.me), size: 48),
+                        leading: ChatAvatar(conversation: c, me: social.me, size: 48),
                         title: Text(
                           c.titleFor(social.me),
                           maxLines: 1,
@@ -356,7 +357,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
       if (_scroll.position.pixels > _scroll.position.maxScrollExtent - 300) unawaited(_older());
     });
     unawaited(_load());
-    _text.addListener(() => setState(() {}));
+    _text.addListener(() {
+      setState(() {});
+      _findMention();
+    });
   }
 
   @override
@@ -471,7 +475,13 @@ class _ConversationScreenState extends State<ConversationScreen> {
     if (last.id > 0) unawaited(social.markRead(id, last.id));
   }
 
-  Future<void> _send({String? text, Map<String, Object?>? attachment, Message? retry, ReplyTo? reply}) async {
+  Future<void> _send({
+    String? text,
+    Map<String, Object?>? attachment,
+    Message? retry,
+    ReplyTo? reply,
+    List<String> mentions = const [],
+  }) async {
     final clientId = retry?.clientId ?? newClientId();
     final me = Person(id: social.me, name: store.auth.user?.name ?? '', username: store.auth.user?.username);
     final local = Message(
@@ -486,6 +496,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
       deleted: false,
       pending: 'sending',
       replyTo: retry?.replyTo ?? reply,
+      mentions: retry?.mentions ?? mentions,
     );
     setState(() => _messages = _merge(_messages, [local]));
     try {
@@ -495,6 +506,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
         attachment: local.attachment?.json,
         clientId: clientId,
         replyTo: local.replyTo?.id,
+        mentions: local.mentions,
       );
       if (mounted) setState(() => _messages = _merge(_messages, [sent]));
     } catch (e) {
@@ -518,9 +530,74 @@ class _ConversationScreenState extends State<ConversationScreen> {
       return;
     }
     if (t.isEmpty) return;
+    // Only people whose "@Name" is still in the text.
+    final mentions = {
+      for (final p in _tagged)
+        if (t.contains('@${p.displayName}')) p.id,
+    }.toList();
     _text.clear();
-    if (_replying != null) setState(() => _replying = null);
-    unawaited(_send(text: t, reply: reply));
+    setState(() {
+      _replying = null;
+      _tagged = [];
+      _mention = null;
+    });
+    unawaited(_send(text: t, reply: reply, mentions: mentions));
+  }
+
+  // ---- @mentions (groups only) ----
+
+  /// People picked from the @ list for the message being written.
+  List<Person> _tagged = [];
+
+  /// The "@…" being typed right before the cursor: where it starts and what follows the @.
+  ({int start, String q})? _mention;
+
+  void _findMention() {
+    final c = _conversation;
+    final v = _text.value;
+    ({int start, String q})? found;
+    if (c != null && c.isGroup && v.selection.isValid && v.selection.isCollapsed) {
+      final before = v.text.substring(0, v.selection.baseOffset.clamp(0, v.text.length));
+      final m = RegExp(r'(^|\s)@([^\s@]{0,30})$').firstMatch(before);
+      if (m != null) found = (start: before.length - m[2]!.length - 1, q: m[2]!);
+    }
+    if (found != _mention) setState(() => _mention = found);
+  }
+
+  List<Person> _suggestions() {
+    final c = _conversation;
+    final m = _mention;
+    if (c == null || m == null) return const [];
+    final q = m.q.toLowerCase();
+    return c
+        .others(social.me)
+        .where((p) {
+          final name = p.displayName.toLowerCase();
+          return q.isEmpty ||
+              name.startsWith(q) ||
+              name.split(RegExp(r'\s+')).any((w) => w.startsWith(q)) ||
+              (p.username?.toLowerCase().startsWith(q) ?? false);
+        })
+        .take(5)
+        .toList();
+  }
+
+  void _pickMention(Person p) {
+    final m = _mention;
+    if (m == null) return;
+    // Replace exactly the "@…" that was typed.
+    final end = m.start + 1 + m.q.length;
+    final text = _text.text;
+    if (end > text.length || text.substring(m.start, end) != '@${m.q}') return setState(() => _mention = null);
+    final insert = '@${p.displayName} ';
+    _text.value = TextEditingValue(
+      text: text.replaceRange(m.start, end, insert),
+      selection: TextSelection.collapsed(offset: m.start + insert.length),
+    );
+    setState(() {
+      if (!_tagged.any((x) => x.id == p.id)) _tagged = [..._tagged, p];
+      _mention = null;
+    });
   }
 
   void _replace(String clientId, Message Function(Message m) change) {
@@ -843,6 +920,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
         final t = await promptText(context, title: 'Rename group', initial: c.title, confirmLabel: 'Rename');
         if (t != null && mounted)
           await guarded(context, () => social.manage('rename', {'conversationId': id, 'title': t.trim()}));
+      case 'photo':
+        try {
+          // Made small on the phone: a group photo never needs more.
+          final file = await ImagePicker().pickImage(source: ImageSource.gallery, maxWidth: 640, maxHeight: 640, imageQuality: 85);
+          if (file == null || !mounted) return;
+          final bytes = await file.readAsBytes();
+          if (!mounted) return;
+          await guarded(context, () => social.manage('photo', {'conversationId': id, 'image': base64Encode(bytes)}));
+        } catch (_) {
+          if (mounted) toast(context, 'That photo could not be used. Try another one.');
+        }
+      case 'removePhoto':
+        await guarded(context, () => social.manage('photo/remove', {'conversationId': id}));
       case 'leave':
         final ok = await confirm(
           context,
@@ -951,7 +1041,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
               onTap: c != null && !c.isGroup && others.isNotEmpty ? () => showProfile(context, store, others.first.id) : null,
               child: Row(
               children: [
-                AvatarStack(people: others, size: 36),
+                c != null ? ChatAvatar(conversation: c, me: social.me, size: 36) : AvatarStack(people: others, size: 36),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -977,7 +1067,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
                   onSelected: _menu,
                   itemBuilder: (_) => [
                     const PopupMenuItem(value: 'members', child: Text('People')),
-                    if (c.role == 'admin') const PopupMenuItem(value: 'rename', child: Text('Rename')),
+                    if (c.role == 'admin') ...[
+                      const PopupMenuItem(value: 'rename', child: Text('Rename')),
+                      PopupMenuItem(value: 'photo', child: Text(c.photo == null ? 'Add group photo' : 'Change group photo')),
+                      if (c.photo != null) const PopupMenuItem(value: 'removePhoto', child: Text('Remove group photo')),
+                    ],
                     const PopupMenuItem(value: 'leave', child: Text('Leave group')),
                   ],
                 ),
@@ -1053,6 +1147,27 @@ class _ConversationScreenState extends State<ConversationScreen> {
           ),
         if (_staged.isNotEmpty)
           StagedTray(items: _staged, onRemove: (i) => setState(() => _staged = [..._staged]..removeAt(i))),
+        if (_suggestions() case final people when people.isNotEmpty)
+          Container(
+            margin: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final p in people)
+                  ListTile(
+                    dense: true,
+                    leading: PersonAvatar(person: p, size: 32),
+                    title: Text(p.displayName, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: p.username == null ? null : Text('@${p.username}'),
+                    onTap: () => _pickMention(p),
+                  ),
+              ],
+            ),
+          ),
         Padding(
       padding: const EdgeInsets.fromLTRB(4, 6, 8, 8),
       child: Row(
@@ -1242,14 +1357,22 @@ class _MessageTile extends StatelessWidget {
                 color: mine ? scheme.primary : scheme.surfaceContainerHigh,
                 borderRadius: BorderRadius.circular(18),
               ),
-              child: LinkText(m.text, style: TextStyle(color: mine ? scheme.onPrimary : scheme.onSurface, fontSize: 15)),
+              child: LinkText(
+                m.text,
+                mentions: mentionsIn(store, m),
+                style: TextStyle(color: mine ? scheme.onPrimary : scheme.onSurface, fontSize: 15),
+              ),
             ),
         ],
       );
     } else if (m.attachment != null) {
       body = AttachmentCard(store: store, attachment: m.attachment!, mine: mine);
     } else {
-      body = LinkText(m.text, style: TextStyle(color: mine ? scheme.onPrimary : scheme.onSurface, fontSize: 15));
+      body = LinkText(
+        m.text,
+        mentions: mentionsIn(store, m),
+        style: TextStyle(color: mine ? scheme.onPrimary : scheme.onSurface, fontSize: 15),
+      );
     }
     final preview = m.deleted || m.attachment != null ? null : m.preview;
     // A message that is only the link shows just its card, like Instagram.
@@ -1378,10 +1501,24 @@ class Ticks extends StatelessWidget {
 
 /// A post or folder in a chat.
 /// Message text with its web links underlined and tappable.
+/// The "@Name"s a message mentions, each with whether it is you.
+List<({String at, bool me})> mentionsIn(Store store, Message m) {
+  if (m.mentions.isEmpty) return const [];
+  final c = store.social.conversations.where((x) => x.id == m.conversationId).firstOrNull;
+  if (c == null) return const [];
+  return [
+    for (final id in m.mentions)
+      if (c.members.where((p) => p.id == id).firstOrNull case final p?) (at: '@${p.displayName}', me: p.id == store.social.me),
+  ];
+}
+
 class LinkText extends StatefulWidget {
-  const LinkText(this.text, {super.key, this.style});
+  const LinkText(this.text, {super.key, this.style, this.mentions = const []});
   final String text;
   final TextStyle? style;
+
+  /// "@Name"s to show in bold; yours also get a light background.
+  final List<({String at, bool me})> mentions;
 
   @override
   State<LinkText> createState() => _LinkTextState();
@@ -1405,8 +1542,40 @@ class _LinkTextState extends State<LinkText> {
       t.dispose();
     }
     _taps.clear();
-    final text = widget.text;
     final spans = <InlineSpan>[];
+    // Longest names first, so "@Ana Lee" wins over "@Ana".
+    final names = [...widget.mentions]..sort((a, b) => b.at.length.compareTo(a.at.length));
+    var rest = widget.text;
+    while (rest.isNotEmpty && names.isNotEmpty) {
+      ({int i, ({String at, bool me}) n})? best;
+      for (final n in names) {
+        final i = rest.indexOf(n.at);
+        if (i >= 0 && (best == null || i < best.i)) best = (i: i, n: n);
+      }
+      if (best == null) break;
+      if (best.i > 0) _links(rest.substring(0, best.i), spans);
+      final color = widget.style?.color ?? Theme.of(context).colorScheme.onSurface;
+      spans.add(
+        TextSpan(
+          text: best.n.at,
+          style: TextStyle(
+            fontWeight: FontWeight.w700,
+            backgroundColor: best.n.me ? color.withValues(alpha: 0.16) : null,
+          ),
+        ),
+      );
+      rest = rest.substring(best.i + best.n.at.length);
+    }
+    final plain = spans.isEmpty;
+    if (rest.isNotEmpty) _links(rest, spans);
+    if (plain && spans.length == 1 && spans.first is TextSpan && (spans.first as TextSpan).recognizer == null) {
+      return Text(widget.text, style: widget.style);
+    }
+    return Text.rich(TextSpan(style: widget.style, children: spans));
+  }
+
+  /// Plain text with its links made tappable.
+  void _links(String text, List<InlineSpan> spans) {
     var last = 0;
     for (final m in _linkRe.allMatches(text)) {
       final url = m[0]!.replaceFirst(RegExp(r'[).,!?:;]+$'), '');
@@ -1422,9 +1591,7 @@ class _LinkTextState extends State<LinkText> {
       );
       last = m.start + url.length;
     }
-    if (spans.isEmpty) return Text(text, style: widget.style);
     if (last < text.length) spans.add(TextSpan(text: text.substring(last)));
-    return Text.rich(TextSpan(style: widget.style, children: spans));
   }
 }
 

@@ -334,3 +334,29 @@ String? usernameError(String v) {
   if (!RegExp(r'^[a-z0-9_.]+$').hasMatch(s)) return 'Use letters, numbers, dots and underscores';
   return null;
 }
+
+
+/// A chat's picture: the group photo when it has one, otherwise the faces of
+/// the other people in it.
+class ChatAvatar extends StatelessWidget {
+  const ChatAvatar({super.key, required this.conversation, required this.me, this.size = 40});
+  final Conversation conversation;
+  final String me;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final photo = conversation.isGroup ? conversation.photo : null;
+    final faces = AvatarStack(people: conversation.others(me), size: size);
+    if (photo == null) return faces;
+    return ClipOval(
+      child: CachedNetworkImage(
+        imageUrl: photo,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorWidget: (_, _, _) => faces,
+      ),
+    );
+  }
+}
