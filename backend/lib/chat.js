@@ -1,4 +1,7 @@
-import { fail, avatarPath } from './accounts.js';
+import { fail, avatarPath, readPhoto } from './accounts.js';
+
+export const groupPhotoPath = (id, v) => (v == null ? null : `/v1/group-photos/${id}?v=${v}`);
+const MAX_MENTIONS = 20;
 import { person, userId } from './social.js';
 import { firstLink, linkPreview } from './preview.js';
 import { ChatMedia } from './chatmedia.js';
@@ -63,6 +66,8 @@ const message = (r, cipher) => ({
   // The first link's title, text and picture; arrives as an updated message a moment after the message itself.
   preview: r.deleted_at ? null : cipher.openJson(r.preview, r.conversation_id),
   reactions: r.deleted_at ? [] : groupReactions(r.reactions),
+  // Members @mentioned in it; the text holds "@Name" for each.
+  mentions: r.deleted_at ? [] : (r.mentions ?? []),
   // The message this one answers, as it is now (deleted shows as deleted).
   replyTo: r.deleted_at || !r.reply_to ? null : replyOf(r.reply_to, cipher, r.conversation_id),
   clientId: r.client_id,
@@ -80,7 +85,7 @@ const replyOf = (q, cipher, conversationId) => ({
   deleted: !!q.deleted,
 });
 
-const MESSAGE_COLS = `m.id, m.conversation_id, m.kind, m.body, m.attachment, m.preview, m.client_id, m.created_at, m.deleted_at,
+const MESSAGE_COLS = `m.id, m.conversation_id, m.kind, m.body, m.attachment, m.preview, m.client_id, m.created_at, m.deleted_at, m.mentions,
   (select json_agg(json_build_object('emoji', r.emoji, 'userId', r.user_id) order by r.created_at)
      from message_reactions r where r.message_id = m.id) as reactions,
   (select json_build_object('id', q.id, 'kind', q.kind, 'text', q.body, 'attachment', q.attachment,
@@ -147,12 +152,12 @@ export class Chat {
     return rows.map((r) => r.user_id);
   }
 
-  async #post(client, id, sender, { kind = 'text', text = '', attachment = null, clientId = null, replyTo = null }) {
+  async #post(client, id, sender, { kind = 'text', text = '', attachment = null, clientId = null, replyTo = null, mentions = null }) {
     const { rows } = await client.query(
-      `insert into messages (conversation_id, sender_id, kind, body, attachment, client_id, reply_to)
-       values ($1, $2, $3, $4, $5, $6, $7)
+      `insert into messages (conversation_id, sender_id, kind, body, attachment, client_id, reply_to, mentions)
+       values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (sender_id, client_id) do nothing returning id`,
-      [id, sender, kind, this.cipher.text(text, id), attachment ? this.cipher.json(attachment, id) : null, clientId, replyTo],
+      [id, sender, kind, this.cipher.text(text, id), attachment ? this.cipher.json(attachment, id) : null, clientId, replyTo, mentions?.length ? mentions : null],
     );
     let msgId = rows[0]?.id;
     let fresh = true;
@@ -186,7 +191,7 @@ export class Chat {
 
   async #list(userId, only = null) {
     const { rows } = await this.db.query(
-      `select c.id, c.kind, c.title, c.created_by, c.last_message_at, cm.role, cm.last_read_id,
+      `select c.id, c.kind, c.title, c.photo_v, c.created_by, c.last_message_at, cm.role, cm.last_read_id,
               (select count(*)::int from messages m where m.conversation_id = c.id and m.id > cm.last_read_id
                  and m.sender_id is distinct from $1 and m.deleted_at is null) as unread,
               (select json_agg(json_build_object('id', u.id, 'name', u.name, 'username', u.username, 'avatar_v', u.avatar_v, 'role', o.role) order by o.joined_at)
@@ -211,6 +216,8 @@ export class Chat {
         id: r.id,
         kind: r.kind,
         title: r.title,
+        // The group's photo, or null (apps then show the members' faces).
+        photo: groupPhotoPath(r.id, r.photo_v),
         role: r.role,
         unread: r.unread,
         lastReadId: r.last_read_id,
@@ -345,7 +352,7 @@ export class Chat {
     return { messages: rows.map((r) => message(r, this.cipher)), more: rows.length === n };
   }
 
-  async send(user, { conversationId, text, attachment, clientId, replyTo }) {
+  async send(user, { conversationId, text, attachment, clientId, replyTo, mentions }) {
     const id = convId(conversationId);
     const conv = await this.#membership(user.id, id);
     const body = String(text ?? '').trim().slice(0, MAX_TEXT);
@@ -365,6 +372,15 @@ export class Chat {
       if (!rows.length) throw fail(422, 'That message is no longer there to reply to', 'bad_reply');
       reply = rid;
     }
+    // @mentions: only other members of a group, and only people named in the text.
+    let tagged = [];
+    if (conv.kind === 'group' && Array.isArray(mentions) && mentions.length && body.includes('@')) {
+      const asked = [...new Set(mentions.map((m) => String(m).toLowerCase()))].filter((m) => /^[0-9a-f-]{36}$/.test(m) && m !== user.id);
+      if (asked.length) {
+        const members = new Set(await this.#memberIds(id));
+        tagged = asked.filter((m) => members.has(m)).slice(0, MAX_MENTIONS);
+      }
+    }
     const { message: msg, fresh } = await this.db.tx(async (c) => {
       let ids = [];
       if (media) {
@@ -377,7 +393,7 @@ export class Chat {
         ids = claimed.ids;
         att = { type: 'media', items: claimed.items };
       }
-      const out = await this.#post(c, id, user.id, { kind: att ? att.type : 'text', text: body, attachment: att, clientId: cid, replyTo: reply });
+      const out = await this.#post(c, id, user.id, { kind: att ? att.type : 'text', text: body, attachment: att, clientId: cid, replyTo: reply, mentions: tagged });
       if (out.fresh) await this.media.attach(c, ids, Number(out.message.id));
       return out;
     });
@@ -388,7 +404,7 @@ export class Chat {
       await this.#delivered(id, online, Number(msg.id), false);
       // Also tells the others that the sender has read everything before it.
       await this.#receipts(id);
-      await this.#notify(conv, user, body, att);
+      await this.#notify(conv, user, body, att, tagged);
       const link = att ? null : firstLink(body);
       if (link) this.#preview(id, Number(msg.id), link);
     }
@@ -478,7 +494,7 @@ export class Chat {
   }
 
   /** Phone notification for everyone else in the chat, except people who blocked the sender. */
-  async #notify(conv, sender, body, att) {
+  async #notify(conv, sender, body, att, mentioned = []) {
     if (!this.social.push?.enabled) return;
     const { rows } = await this.db.query(
       `select cm.user_id from conversation_members cm
@@ -490,10 +506,19 @@ export class Chat {
     const name = displayName(sender);
     const what = att ? (att.type === 'media' ? mediaSummary(att.items, body) : att.type === 'post' ? 'Sent a post' : `Sent a folder: ${att.name}`) : body;
     const data = { type: 'message', conversationId: conv.id };
-    this.social.push.notify(
-      rows.map((r) => r.user_id),
-      conv.kind === 'group' ? { title: conv.title || 'Group chat', body: `${name}: ${what}`, data } : { title: name, body: what, data },
-    );
+    const ids = rows.map((r) => r.user_id);
+    const tagged = new Set(mentioned);
+    const rest = ids.filter((u) => !tagged.has(u));
+    if (rest.length) {
+      this.social.push.notify(
+        rest,
+        conv.kind === 'group' ? { title: conv.title || 'Group chat', body: `${name}: ${what}`, data } : { title: name, body: what, data },
+      );
+    }
+    const mentionedIds = ids.filter((u) => tagged.has(u));
+    if (mentionedIds.length) {
+      this.social.push.notify(mentionedIds, { title: `${name} mentioned you`, body: `${conv.title || 'Group chat'}: ${what}`, data });
+    }
   }
 
   /**
@@ -609,6 +634,37 @@ export class Chat {
     await this.db.query(`update conversations set title = $2 where id = $1`, [id, name]);
     await this.#changed(id, user, name ? `${displayName(user)} renamed the group to "${name}"` : `${displayName(user)} removed the group name`);
     return { conversation: await this.#summary(user.id, id) };
+  }
+
+  /** A new group photo (admins only, like the name): a JPEG, PNG or WebP sent as base64. */
+  async setGroupPhoto(user, { conversationId, image }) {
+    const id = await this.#admin(user, conversationId);
+    const { mime, data } = readPhoto(image);
+    await this.db.tx(async (c) => {
+      await c.query(
+        `insert into conversation_photos (conversation_id, mime, data) values ($1, $2, $3)
+         on conflict (conversation_id) do update set mime = excluded.mime, data = excluded.data`,
+        [id, mime, data],
+      );
+      await c.query(`update conversations set photo_v = coalesce(photo_v, 0) + 1 where id = $1`, [id]);
+    });
+    await this.#changed(id, user, `${displayName(user)} changed the group photo`);
+    return { conversation: await this.#summary(user.id, id) };
+  }
+
+  async removeGroupPhoto(user, { conversationId }) {
+    const id = await this.#admin(user, conversationId);
+    const { rowCount } = await this.db.query(`delete from conversation_photos where conversation_id = $1`, [id]);
+    await this.db.query(`update conversations set photo_v = null where id = $1`, [id]);
+    if (rowCount) await this.#changed(id, user, `${displayName(user)} removed the group photo`);
+    return { conversation: await this.#summary(user.id, id) };
+  }
+
+  /** The stored photo of a group, or null. */
+  async groupPhoto(id) {
+    if (!/^[0-9a-f-]{36}$/i.test(String(id))) return null;
+    const { rows } = await this.db.query(`select mime, data from conversation_photos where conversation_id = $1`, [id]);
+    return rows[0] ?? null;
   }
 
   async addMembers(user, { conversationId, userIds }) {

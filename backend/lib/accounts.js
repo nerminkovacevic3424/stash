@@ -30,7 +30,7 @@ export const avatarPath = (id, v) => (v == null ? null : `/v1/avatars/${id}?v=${
 
 export const MAX_BIO = 160;
 const cleanBio = (bio) => String(bio ?? '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_BIO);
-const MAX_PHOTO = 600 * 1024;
+export const MAX_PHOTO = 600 * 1024;
 
 /** The picture type from its first bytes; anything else is refused. */
 function photoType(buf) {
@@ -38,6 +38,16 @@ function photoType(buf) {
   if (buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
   if (buf.length > 12 && buf.toString('latin1', 0, 4) === 'RIFF' && buf.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
   return null;
+}
+
+/** A picture sent as base64 (a profile or group photo), checked: { mime, data }. */
+export function readPhoto(image) {
+  const data = Buffer.from(String(image ?? '').replace(/^data:[^,]*,/, ''), 'base64');
+  if (!data.length) throw fail(422, 'Pick a picture first', 'bad_photo');
+  if (data.length > MAX_PHOTO) throw fail(413, 'That picture is too big. Try a smaller one.', 'photo_too_big');
+  const mime = photoType(data);
+  if (!mime) throw fail(422, 'Use a JPEG, PNG or WebP picture', 'bad_photo');
+  return { mime, data };
 }
 
 export const publicUser = (u) => ({
@@ -159,11 +169,7 @@ export class Accounts {
 
   /** A new profile photo: a JPEG, PNG or WebP picture sent as base64. Apps shrink it first. */
   async setPhoto(user, { image }) {
-    const data = Buffer.from(String(image ?? '').replace(/^data:[^,]*,/, ''), 'base64');
-    if (!data.length) throw fail(422, 'Pick a picture first', 'bad_photo');
-    if (data.length > MAX_PHOTO) throw fail(413, 'That picture is too big. Try a smaller one.', 'photo_too_big');
-    const mime = photoType(data);
-    if (!mime) throw fail(422, 'Use a JPEG, PNG or WebP picture', 'bad_photo');
+    const { mime, data } = readPhoto(image);
     const user2 = await this.db.tx(async (c) => {
       await c.query(
         `insert into avatars (user_id, mime, data) values ($1, $2, $3)

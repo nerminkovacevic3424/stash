@@ -243,6 +243,7 @@ class Message {
     this.reactions = const [],
     this.progress,
     this.replyTo,
+    this.mentions = const [],
   });
 
   final int id;
@@ -270,6 +271,9 @@ class Message {
   /// The message this one answers, if any.
   final ReplyTo? replyTo;
 
+  /// Group members @mentioned in it (the text holds "@Name" for each).
+  final List<String> mentions;
+
   /// Your reaction, if any.
   String? reactionOf(String me) => reactions.where((r) => r.userIds.contains(me)).firstOrNull?.emoji;
 
@@ -286,6 +290,7 @@ class Message {
     preview: j['preview'] is Map<String, dynamic> ? LinkPreview(j['preview'] as Map<String, dynamic>) : null,
     reactions: Reaction.listFrom(j['reactions']),
     replyTo: ReplyTo.maybe(j['replyTo']),
+    mentions: [for (final m in (j['mentions'] as List? ?? const [])) m as String],
   );
 
   Message copyWith({String? pending, List<Reaction>? reactions, double? progress}) => Message(
@@ -303,6 +308,7 @@ class Message {
     reactions: reactions ?? this.reactions,
     progress: progress,
     replyTo: replyTo,
+    mentions: mentions,
   );
 }
 
@@ -320,7 +326,11 @@ class Conversation {
     required this.canSend,
     this.deliveredUpTo = 0,
     this.readUpTo = 0,
+    this.photo,
   });
+
+  /// Full address of the group's photo, or null (then the members' faces show).
+  final String? photo;
 
   /// Your messages up to these ids reached everyone else's app / were read by everyone else.
   final int deliveredUpTo;
@@ -373,6 +383,7 @@ class Conversation {
     canSend: j['canSend'] == true,
     deliveredUpTo: (j['deliveredUpTo'] as num?)?.toInt() ?? 0,
     readUpTo: (j['readUpTo'] as num?)?.toInt() ?? 0,
+    photo: Person.photoUrl(j['photo']),
   );
 
   Conversation copyWith({
@@ -395,6 +406,7 @@ class Conversation {
     canSend: canSend,
     deliveredUpTo: deliveredUpTo ?? this.deliveredUpTo,
     readUpTo: readUpTo ?? this.readUpTo,
+    photo: photo,
   );
 }
 
@@ -778,6 +790,7 @@ class Social extends ChangeNotifier {
     Map<String, Object?>? attachment,
     required String clientId,
     int? replyTo,
+    List<String>? mentions,
   }) async {
     // The next keystroke announces typing again straight away.
     _typingSentAt.remove(conversationId);
@@ -789,6 +802,7 @@ class Social extends ChangeNotifier {
         'attachment': ?attachment,
         'clientId': clientId,
         'replyTo': ?replyTo,
+        if (mentions != null && mentions.isNotEmpty) 'mentions': mentions,
       },
     );
     final m = Message.fromJson(j['message'] as Map<String, dynamic>);

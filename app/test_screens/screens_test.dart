@@ -639,6 +639,36 @@ void main() {
     });
   });
 
+  testWidgets('mentions in a group', (t) async {
+    await shot(t, 'mentions', (_, store) async {
+      Widget bubble(bool mine, String text, List<({String at, bool me})> mentions) => Align(
+        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          decoration: BoxDecoration(
+            color: mine ? const Color(0xFF5B5BD6) : const Color(0xFFECECF1),
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: LinkText(
+            text,
+            mentions: mentions,
+            style: TextStyle(color: mine ? Colors.white : Colors.black87, fontSize: 15),
+          ),
+        ),
+      );
+      return Scaffold(
+        appBar: AppBar(title: const Text('Dinner club')),
+        body: ListView(
+          children: [
+            bubble(false, 'Hey @Ben Okafor and @Cid Park, dinner at 8?', [(at: '@Ben Okafor', me: true), (at: '@Cid Park', me: false)]),
+            bubble(true, '@Ana Lee yes! I booked https://example.com/table', [(at: '@Ana Lee', me: false)]),
+          ],
+        ),
+      );
+    });
+  });
+
   testWidgets('message ticks', (t) async {
     await shot(t, 'ticks', (_, _) async {
       Widget row(String text, Receipt r) => Padding(
