@@ -913,6 +913,18 @@ void main() {
     });
   });
 
+  testWidgets('back on home asks again', (t) async {
+    await shot(t, 'back_to_exit', (repo, store) async {
+      final s = _withApi(store, repo);
+      await s.auth.signUp(name: 'Nermin', email: 'nermin@example.com', password: 'secret1');
+      return MainShell(store: s);
+    }, after: () async {
+      await t.binding.handlePopRoute();
+      await t.pump(const Duration(milliseconds: 400));
+      expect(find.text('Press back again to exit'), findsOneWidget);
+    });
+  });
+
   testWidgets('folders tab', (t) async {
     await shot(t, 'tabs_folders', (repo, store) async {
       final s = _withApi(store, repo);

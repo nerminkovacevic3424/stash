@@ -123,10 +123,13 @@ class _StashAppState extends State<StashApp> with WidgetsBindingObserver {
   }
 
   /// A chat notification was tapped: open that chat (or Friends for requests).
+  /// Whatever was open on top of the main screen closes first, so there is
+  /// only ever one chat screen and Back goes straight to the main screen.
   void _openFromNotification(String? conversationId) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final nav = _navigator.currentState;
       if (nav == null || !store.auth.hasAccount) return;
+      nav.popUntil((route) => route.isFirst);
       nav.push(
         MaterialPageRoute<void>(
           builder: (_) => conversationId == null
