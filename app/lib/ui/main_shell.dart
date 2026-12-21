@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../data/store.dart';
 import 'folder_screen.dart';
@@ -25,6 +28,26 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell> {
   int _tab = 0;
 
+  /// When Back was last pressed on Home: a second press soon after leaves the app.
+  DateTime? _backAt;
+
+  /// Back on the main screen: other tabs go to Home first, like most phone
+  /// apps; on Home it takes a second press to leave, so one slip does not close the app.
+  void _onBack() {
+    if (_tab != 0) return _select(0);
+    final now = DateTime.now();
+    if (_backAt != null && now.difference(_backAt!) < const Duration(seconds: 2)) {
+      unawaited(SystemNavigator.pop());
+      return;
+    }
+    _backAt = now;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('Press back again to exit'), duration: Duration(seconds: 2), behavior: SnackBarBehavior.floating),
+      );
+  }
+
   /// Tabs are built the first time they are opened, then kept (scroll
   /// position and loaded lists survive switching).
   final _opened = <int>{0};
@@ -49,12 +72,19 @@ class _MainShellState extends State<MainShell> {
 
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.sizeOf(context).width >= wideLayoutWidth) return HomeScreen(store: store);
+    if (MediaQuery.sizeOf(context).width >= wideLayoutWidth) {
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _onBack();
+        },
+        child: HomeScreen(store: store),
+      );
+    }
     return PopScope(
-      // Back on another tab goes to Home first, like most phone apps.
-      canPop: _tab == 0,
+      canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _select(0);
+        if (!didPop) _onBack();
       },
       child: Scaffold(
         body: IndexedStack(
