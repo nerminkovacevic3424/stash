@@ -418,7 +418,9 @@ export class Chat {
   async callPeer(user, conversationId) {
     const id = convId(conversationId);
     const conv = await this.#membership(user.id, id);
-    if (conv.kind !== 'direct') throw fail(422, 'Calls are for one-to-one chats', 'not_direct');
+    // A group call rings everyone else in the group.
+    if (conv.kind === 'group') return { conversationId: id, group: true, memberIds: await this.#memberIds(id) };
+    if (conv.kind !== 'direct') throw fail(422, 'Calls are for one-to-one chats and groups', 'not_direct');
     await this.#canWrite(user, id, conv);
     const [peer] = (await this.#memberIds(id)).filter((m) => m !== user.id);
     const { rows } = await this.db.query(`select 1 from blocks where user_id = $1 and blocked_id = $2`, [peer, user.id]);

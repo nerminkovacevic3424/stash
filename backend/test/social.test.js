@@ -830,6 +830,71 @@ test('voice and video calls', { skip }, async () => {
   await b.close();
 });
 
+test('group calls', { skip }, async () => {
+  const ana = await signUp('Ana Group', 'ana.gcall@example.com');
+  const ben = await signUp('Ben Group', 'ben.gcall@example.com');
+  const cid = await signUp('Cid Group', 'cid.gcall@example.com');
+  const dee = await signUp('Dee Group', 'dee.gcall@example.com');
+  for (const p of [ben, cid]) {
+    await ok('/v1/friends/request', { token: ana.token, body: { userId: p.id } });
+    await ok('/v1/friends/request', { token: p.token, body: { userId: ana.id } });
+  }
+  const { conversation: g } = await ok('/v1/chat/group', { token: ana.token, body: { title: 'Call club', memberIds: [ben.id, cid.id] } });
+  const [a, b, c, d] = [listen(ana.token), listen(ben.token), listen(cid.token), listen(dee.token)];
+  for (const l of [a, b, c, d]) await l.waitFor('hello');
+
+  // Ana starts it: Ben and Cid ring, Ana is in it alone.
+  const started = await ok('/v1/calls/start', { token: ana.token, body: { conversationId: g.id, video: true, device: 'a1' } });
+  const id = started.call.id;
+  assert.equal(started.call.group, true);
+  assert.deepEqual(started.call.participants, [ana.id]);
+  assert.equal((await b.waitFor('call', (e) => e.type === 'ring')).data.call.id, id);
+  await c.waitFor('call', (e) => e.type === 'ring');
+  assert.equal((await ok('/v1/calls/current', { token: ben.token })).call.id, id);
+  assert.equal((await ok('/v1/calls/current', { token: cid.token })).groupCalls[0].id, id);
+  // Not in the group: cannot see, join or signal.
+  assert.equal((await call('/v1/calls/answer', { token: dee.token, body: { callId: id } })).status, 404);
+  assert.deepEqual((await ok('/v1/calls/current', { token: dee.token })).groupCalls, []);
+
+  // Ben joins; everyone hears it, and starting again from the group joins the same call.
+  const joined = await ok('/v1/calls/answer', { token: ben.token, body: { callId: id, device: 'b1' } });
+  assert.deepEqual(joined.call.participants, [ana.id, ben.id]);
+  assert.equal((await a.waitFor('call', (e) => e.type === 'joined')).data.userId, ben.id);
+  assert.equal((await call('/v1/calls/answer', { token: ben.token, body: { callId: id } })).status, 409);
+  const cidIn = await ok('/v1/calls/start', { token: cid.token, body: { conversationId: g.id, device: 'c1' } });
+  assert.equal(cidIn.call.id, id);
+  assert.equal(cidIn.call.participants.length, 3);
+
+  // Signals go to the one person named, and say who sent them.
+  await ok('/v1/calls/signal', { token: cid.token, body: { callId: id, to: ana.id, data: { sdp: { type: 'offer', sdp: 'v=0' } } } });
+  const sig = await a.waitFor('call', (e) => e.type === 'signal');
+  assert.equal(sig.data.from, cid.id);
+  assert.equal(b.events.some((e) => e.type === 'call' && e.data.type === 'signal'), false);
+  assert.equal((await call('/v1/calls/signal', { token: cid.token, body: { callId: id, to: dee.id, data: {} } })).status, 409);
+  assert.equal((await call('/v1/calls/signal', { token: dee.token, body: { callId: id, to: ana.id, data: {} } })).status, 404);
+
+  // Leaving keeps it going for the rest; the last two leaving ends it.
+  await ok('/v1/calls/end', { token: ana.token, body: { callId: id } });
+  assert.equal((await b.waitFor('call', (e) => e.type === 'left')).data.userId, ana.id);
+  await ok('/v1/calls/end', { token: ben.token, body: { callId: id } });
+  const end = await c.waitFor('call', (e) => e.type === 'end');
+  assert.equal(end.data.status, 'ended');
+  const log = await c.waitFor('message', (e) => e.message.kind === 'call');
+  assert.equal(log.data.message.attachment.group, true);
+  assert.match(log.data.message.text, /^Group video call · 0:0\d$/);
+  assert.equal((await ok('/v1/calls/current', { token: cid.token })).call, null);
+
+  // Nobody picks up (Ben declines): it ends by itself as missed.
+  const lonely = await ok('/v1/calls/start', { token: ana.token, body: { conversationId: g.id } });
+  await b.waitFor('call', (e) => e.type === 'ring' && e.call.id === lonely.call.id);
+  await ok('/v1/calls/decline', { token: ben.token, body: { callId: lonely.call.id } });
+  await b.waitFor('call', (e) => e.type === 'ring-end' && e.call.id === lonely.call.id);
+  const over = await a.waitFor('call', (e) => e.type === 'end' && e.call.id === lonely.call.id);
+  assert.equal(over.data.status, 'missed');
+  assert.equal((await c.waitFor('message', (e) => e.message.attachment?.status === 'missed')).data.message.text, 'Missed group voice call');
+  for (const l of [a, b, c, d]) await l.close();
+});
+
 test('events need a valid sign-in; deleting an account cleans up', { skip }, async () => {
   assert.equal((await fetch(`${base}/v1/events`)).status, 401);
   assert.equal((await fetch(`${base}/v1/events`, { headers: { authorization: 'Bearer nope' } })).status, 401);
